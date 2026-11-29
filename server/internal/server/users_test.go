@@ -9,7 +9,7 @@ import (
 )
 
 func Test_hashPassword(t *testing.T) {
-	passwordIn := "test"
+	passwordIn := "6rIlTe27xt@lYaaIrbMo"
 	log.Printf("%v - %v", passwordIn, server.HashPassword(passwordIn))
 }
 

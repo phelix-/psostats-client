@@ -3,20 +3,22 @@ package server
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/gofiber/fiber/v2"
 	"io/ioutil"
 	"os"
+
+	"github.com/gofiber/fiber/v3"
 )
 
-func (s *Server) GetGameJs(c *fiber.Ctx) error {
+func (s *Server) GetGameJs(c fiber.Ctx) error {
 	return s.serveJs("./js/game.js", c)
+	return nil
 }
 
-func (s *Server) GetGeometryJs(c *fiber.Ctx) error {
+func (s *Server) GetGeometryJs(c fiber.Ctx) error {
 	return s.serveJs("./js/monster_geometry.js", c)
 }
 
-func (s *Server) serveJs(fileName string, c *fiber.Ctx) error {
+func (s *Server) serveJs(fileName string, c fiber.Ctx) error {
 	content, err := os.ReadFile(fileName)
 	if err != nil {
 		return err
@@ -26,11 +28,11 @@ func (s *Server) serveJs(fileName string, c *fiber.Ctx) error {
 	return err
 }
 
-func (s *Server) OrbitControlsJs(c *fiber.Ctx) error {
+func (s *Server) OrbitControlsJs(c fiber.Ctx) error {
 	return s.serveJs("./js/OrbitControls.js", c)
 }
 
-func (s *Server) ThreeJs(c *fiber.Ctx) error {
+func (s *Server) ThreeJs(c fiber.Ctx) error {
 	content, err := ioutil.ReadFile("./js/three.module.js")
 	if err != nil {
 		return err

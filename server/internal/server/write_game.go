@@ -2,20 +2,22 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/gofiber/fiber/v2"
-	"github.com/phelix-/psostats/v2/pkg/model"
-	"github.com/phelix-/psostats/v2/server/internal/db"
-	"github.com/phelix-/psostats/v2/server/internal/userdb"
-	"github.com/valyala/fasthttp"
 	"log"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/phelix-/psostats/v2/pkg/model"
+	"github.com/phelix-/psostats/v2/server/internal/db"
+	"github.com/phelix-/psostats/v2/server/internal/userdb"
+	"github.com/valyala/fasthttp"
 )
 
 func getUserFromBasicAuth(headerBytes []byte) (string, string, error) {
@@ -35,12 +37,12 @@ func getUserFromBasicAuth(headerBytes []byte) (string, string, error) {
 	}
 }
 
-func (s *Server) verifyAuth(header *fasthttp.RequestHeader) (bool, *userdb.User) {
+func (s *Server) verifyAuth(header *fasthttp.RequestHeader, ctx context.Context) (bool, *userdb.User) {
 	user, pass, err := getUserFromBasicAuth(header.Peek("Authorization"))
 	if err != nil || len(user) < 1 {
 		return false, nil
 	}
-	userObject, err := s.userDb.GetUser(user)
+	userObject, err := s.userDb.GetUser(ctx, user)
 	if err != nil || userObject == nil {
 		return false, nil
 	}
@@ -48,15 +50,16 @@ func (s *Server) verifyAuth(header *fasthttp.RequestHeader) (bool, *userdb.User)
 	return passwordsMatch, userObject
 }
 
-func (s *Server) PostGame(c *fiber.Ctx) error {
-	authorized, user := s.verifyAuth(&c.Request().Header)
+func (s *Server) PostGame(c fiber.Ctx) error {
+	ctx := c.Context()
+	authorized, user := s.verifyAuth(&c.Request().Header, c.Context())
 	if !authorized {
 		c.Status(401)
 		return nil
 	}
 
 	var questRun model.QuestRun
-	if err := c.BodyParser(&questRun); err != nil {
+	if err := c.Bind().JSON(&questRun); err != nil {
 		log.Printf("body parser error: %v", err)
 		c.Status(400)
 		return err
@@ -77,7 +80,7 @@ func (s *Server) PostGame(c *fiber.Ctx) error {
 		// Check again inside the lock
 		matchingGame = s.findMatchingGame(questRun)
 		if matchingGame == nil {
-			gameId, err := db.WriteGameById(&questRun, s.dynamoClient)
+			gameId, err := db.WriteGameById(&questRun, ctx, s.dynamoClient)
 			if err != nil {
 				log.Printf("write game %v", err)
 				c.Status(500)
@@ -92,7 +95,7 @@ func (s *Server) PostGame(c *fiber.Ctx) error {
 	}
 	if matchingGame != nil {
 		questRun.Id = matchingGame.Id
-		err := db.AttachGameToId(questRun, matchingGame.Id, s.dynamoClient)
+		err := db.AttachGameToId(questRun, matchingGame.Id, s.dynamoClient, ctx)
 		if err != nil {
 			log.Printf("%v", err)
 		}
@@ -103,8 +106,8 @@ func (s *Server) PostGame(c *fiber.Ctx) error {
 	if IsLeaderboardCandidate(questRun) {
 		s.recordsLock.Lock()
 		numPlayers := len(questRun.AllPlayers)
-		topRun, err := db.GetQuestRecord(questRun.QuestName, numPlayers, questRun.PbCategory, s.dynamoClient)
-		otherPbCategory, _ := db.GetQuestRecord(questRun.QuestName, numPlayers, !questRun.PbCategory, s.dynamoClient)
+		topRun, err := db.GetQuestRecord(questRun.QuestName, numPlayers, questRun.PbCategory, s.dynamoClient, ctx)
+		otherPbCategory, _ := db.GetQuestRecord(questRun.QuestName, numPlayers, !questRun.PbCategory, s.dynamoClient, ctx)
 		if err != nil {
 			log.Printf("failed to get top quest runs for gameId:%v - %v", questRun.Id, err)
 		} else if matchingGame != nil {
@@ -112,7 +115,7 @@ func (s *Server) PostGame(c *fiber.Ctx) error {
 				log.Printf("Matching game but no topRun, almost definitely a bug")
 			} else if matchingGame.Id == topRun.Id {
 				record = true
-				if err := db.AddPovToRecord(db.QuestRecordsTable, questRun, s.dynamoClient); err != nil {
+				if err := db.AddPovToRecord(db.QuestRecordsTable, questRun, s.dynamoClient, ctx); err != nil {
 					log.Printf("failed to add pov to record")
 				}
 			}
@@ -121,26 +124,26 @@ func (s *Server) PostGame(c *fiber.Ctx) error {
 			s.QuestRecordWebhook(questRun, topRun)
 			log.Printf("new record for %v %vp pb:%v - %v",
 				questRun.QuestName, numPlayers, questRun.PbCategory, questRun.Id)
-			if err = db.WriteGameByQuestRecord(&questRun, s.dynamoClient); err != nil {
+			if err = db.WriteGameByQuestRecord(&questRun, s.dynamoClient, ctx); err != nil {
 				log.Printf("failed to update leaderboard for game %v - %v", questRun.Id, err)
 			}
 		}
-		s.updateAnniv2026Record(questRun, matchingGame)
+		//s.updateAnniv2026Record(questRun, matchingGame)
 		s.recordsLock.Unlock()
 
-		playerPb, err := db.GetPlayerPB(questRun.QuestName, user.Id, numPlayers, questRun.PbCategory, s.dynamoClient)
+		playerPb, err := db.GetPlayerPB(questRun.QuestName, user.Id, numPlayers, questRun.PbCategory, s.dynamoClient, ctx)
 		if err != nil {
 			log.Printf("failed to get player pb for gameId:%v - %v", questRun.Id, err)
 		} else if isBetterRun(questRun, playerPb) {
 			pb = true
 			log.Printf("new pb for %v %v %vp pb:%v - %v",
 				user, questRun.QuestName, numPlayers, questRun.PbCategory, questRun.Id)
-			if err = db.WritePlayerPb(&questRun, s.dynamoClient); err != nil {
+			if err = db.WritePlayerPb(&questRun, s.dynamoClient, ctx); err != nil {
 				log.Printf("failed to update pb for game %v - %v", questRun.Id, err)
 			}
 		}
 	}
-	if err = db.WriteGameByPlayer(&questRun, s.dynamoClient); err != nil {
+	if err = db.WriteGameByPlayer(&questRun, s.dynamoClient, ctx); err != nil {
 		log.Printf("failed to update games by player for game %v - %v", questRun.Id, err)
 	}
 
@@ -160,43 +163,43 @@ func (s *Server) PostGame(c *fiber.Ctx) error {
 	return nil
 }
 
-func (s *Server) updateAnniv2026Record(questRun model.QuestRun, matchingGame *model.QuestRun) {
+func (s *Server) updateAnniv2026Record(questRun model.QuestRun, matchingGame *model.QuestRun, ctx context.Context) {
 	_, anniversaryQuest := s.anniversaryQuests[questRun.QuestName]
 	if questRun.PbCategory || !anniversaryQuest || questRun.Server != "ephinea" {
 		return
 	}
 	numPlayers := len(questRun.AllPlayers)
-	topRun, err := db.GetAnniv2026Record(questRun.QuestName, numPlayers, questRun.PbCategory, s.dynamoClient)
+	topRun, err := db.GetAnniv2026Record(questRun.QuestName, numPlayers, questRun.PbCategory, s.dynamoClient, ctx)
 	if err != nil {
 		log.Printf("failed to get top quest runs for gameId:%v - %v", questRun.Id, err)
 	} else if matchingGame != nil {
 		if topRun == nil {
 			log.Printf("Matching game but no topRun, almost definitely a bug")
 		} else if matchingGame.Id == topRun.Id {
-			if err := db.AddPovToRecord(db.Anniv2026RecordsTable, questRun, s.dynamoClient); err != nil {
+			if err := db.AddPovToRecord(db.Anniv2026RecordsTable, questRun, s.dynamoClient, ctx); err != nil {
 				log.Printf("failed to add pov to anniv record")
 			}
 		}
 	} else if isBetterRun(questRun, topRun) {
 		log.Printf("new record for %v %vp pb:%v - %v",
 			questRun.QuestName, numPlayers, questRun.PbCategory, questRun.Id)
-		if err = db.WriteAnniv2026Record(&questRun, s.dynamoClient); err != nil {
+		if err = db.WriteAnniv2026Record(&questRun, s.dynamoClient, ctx); err != nil {
 			log.Printf("failed to update anniv leaderboard for game %v - %v", questRun.Id, err)
 		}
 	}
 
-	pb, err := db.GetQuestSeriesPb("a2026", questRun.UserName, questRun.QuestName, s.dynamoClient)
+	pb, err := db.GetQuestSeriesPb("a2026", questRun.UserName, questRun.QuestName, s.dynamoClient, ctx)
 	if err != nil {
 		log.Printf("GetQuestSeriesPb %s", err)
 	}
 	questDuration, _ := time.ParseDuration(questRun.QuestDuration)
 	if pb == nil || questDuration < pb.Time {
-		err = db.WriteQuestSeriesPb("a2026", &questRun, s.dynamoClient)
+		err = db.WriteQuestSeriesPb("a2026", &questRun, s.dynamoClient, ctx)
 		if err != nil {
 			log.Printf("WriteQuestSeriesPb %s", err)
 		}
 	}
-	db.WriteAnniversaryStats(questRun, s.dynamoClient)
+	db.WriteAnniversaryStats(questRun, s.dynamoClient, ctx)
 }
 
 func isNewRecord(

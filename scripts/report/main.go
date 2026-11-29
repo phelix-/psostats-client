@@ -6,8 +6,8 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
-	"github.com/phelix-/psostats/v2/pkg/common"
 	"github.com/phelix-/psostats/v2/pkg/model"
+	"github.com/phelix-/psostats/v2/pkg/psoclasses"
 	"io"
 	"log"
 	"os"
@@ -17,7 +17,7 @@ import (
 )
 
 func main() {
-	fileNames := []string {
+	fileNames := []string{
 		"./games_1886.json",
 		"./games_2000.json",
 		"./games_4000.json",
@@ -39,7 +39,7 @@ func main() {
 	playerCurrentDeathlessStreak := make(map[string]int)
 	playerMesetaCharged := make(map[string]int64)
 	classMesetaCharged := make(map[string]int64)
-	for _,fileName := range fileNames {
+	for _, fileName := range fileNames {
 		file, _ := os.Open(fileName)
 		reader := bufio.NewReaderSize(file, 160000)
 		lineNumber := 0
@@ -80,8 +80,8 @@ func main() {
 			gameList = append(gameList, game)
 			sortedGames[questName] = gameList
 
-			possibleGames := [][]byte {game.P1Gzip, game.P2Gzip, game.P3Gzip, game.P4Gzip}
-			for _,gameGzip := range possibleGames {
+			possibleGames := [][]byte{game.P1Gzip, game.P2Gzip, game.P3Gzip, game.P4Gzip}
+			for _, gameGzip := range possibleGames {
 				if gameGzip == nil || len(gameGzip) == 0 {
 					continue
 				}
@@ -125,29 +125,29 @@ func main() {
 		}
 	}
 
-	classesByName := make(map[string]common.PsoClass)
-	for _, class := range common.GetAllClasses() {
+	classesByName := make(map[string]psoclasses.PsoClass)
+	for _, class := range psoclasses.GetAll() {
 		classesByName[class.Name] = class
 	}
-	for player,games := range playerGames {
-		fmt.Printf("%v - %v\n", player, float32(playerDeaths[player]) / float32(games))
+	for player, games := range playerGames {
+		fmt.Printf("%v - %v\n", player, float32(playerDeaths[player])/float32(games))
 	}
-	for quest,games := range questCounts {
-		fmt.Printf("%v - %v\n", quest, float32(questDeaths[quest]) / float32(games))
+	for quest, games := range questCounts {
+		fmt.Printf("%v - %v\n", quest, float32(questDeaths[quest])/float32(games))
 	}
 	fmt.Println("Deathless Streaks")
-	for player,streak := range playerBestDeathlessStreak {
+	for player, streak := range playerBestDeathlessStreak {
 		fmt.Printf("%v - %v\n", player, streak)
 	}
 	fmt.Println("Meseta")
-	for player,meseta := range playerMesetaCharged {
-		fmt.Printf("%v - %v - %v\n", player, meseta, meseta / int64(playerGames[player]))
+	for player, meseta := range playerMesetaCharged {
+		fmt.Printf("%v - %v - %v\n", player, meseta, meseta/int64(playerGames[player]))
 	}
-	for class,meseta := range classMesetaCharged {
-		fmt.Printf("%v - %v - %v\n", class, meseta, meseta / int64(classGames[class]))
+	for class, meseta := range classMesetaCharged {
+		fmt.Printf("%v - %v - %v\n", class, meseta, meseta/int64(classGames[class]))
 	}
-	for class,games := range classGames {
-		fmt.Printf("%v - %v\n", class, float32(classDeaths[class]) / float32(games))
+	for class, games := range classGames {
+		fmt.Printf("%v - %v\n", class, float32(classDeaths[class])/float32(games))
 	}
 
 	countByDay := make(map[string]map[int]int)
@@ -208,7 +208,7 @@ func main() {
 					}
 					players += fmt.Sprintf("%v (%v)", player, quest.PlayerClasses[i])
 				}
-				fmt.Printf("\t[%d, %d],\n", quest.Timestamp.UTC().Unix() * 1000, duration)
+				fmt.Printf("\t[%d, %d],\n", quest.Timestamp.UTC().Unix()*1000, duration)
 				recordTransitions = append(recordTransitions, TimeAndDuration{
 					quest.Id,
 					quest.Timestamp,
@@ -222,9 +222,9 @@ func main() {
 		}
 		fmt.Printf("\t[new Date(\"09/04/2021\").getTime(), %d],\n", lastDuration)
 		fmt.Print("---\n")
-		for i,record := range recordTransitions {
+		for i, record := range recordTransitions {
 			fmt.Printf("\"%v\",\n", record.Players)
-			if i == len(recordTransitions) - 1 {
+			if i == len(recordTransitions)-1 {
 				fmt.Printf("\"%v\",\n", record.Players)
 			}
 		}
@@ -246,7 +246,6 @@ func main() {
 		lastQuarter := median + firstQuarter
 		fmt.Printf("\n75th Percentile: %v | Median: %v | 25th Percentile: %v\n", quests[firstQuarter].Time.Milliseconds(), quests[median].Time.Milliseconds(), quests[lastQuarter].Time.Milliseconds())
 
-
 		//for i, rec := range recordTransitions {
 		//	if i > 0 {
 		//		rec = recordTransitions[i-1]
@@ -258,7 +257,7 @@ func main() {
 		//rec := recordTransitions[len(recordTransitions)-1]
 		//fmt.Printf("%v\t%v\t%v\t%v\t%v", time.Now().UTC().Format("2006-01-02 15:04"), formatDuration(rec.Duration.String()), formatDuration(quests[firstQuarter].QuestDuration), formatDuration(quests[median].QuestDuration), formatDuration(quests[lastQuarter].QuestDuration))
 	}
-	for quest,_ := range questCounts {
+	for quest, _ := range questCounts {
 		fmt.Printf("%v", quest)
 		fmt.Printf("Classes - %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d,\n",
 			classCountsTotal[quest]["HUmar"],
@@ -283,7 +282,7 @@ func main() {
 		)
 	}
 
-	for k,v := range countByDay {
+	for k, v := range countByDay {
 		line := k + " - ["
 		for i := 219; i < 248; i++ {
 			line += fmt.Sprint(v[i]) + ", "
@@ -293,10 +292,10 @@ func main() {
 	}
 
 	sortedPlayerPbs := make([]PlayerAndTotal, 0)
-	for player,v := range playerPbs {
+	for player, v := range playerPbs {
 		if len(v) == 11 {
 			totalDuration := time.Duration(0)
-			for _,duration := range v {
+			for _, duration := range v {
 				totalDuration += duration
 			}
 			sortedPlayerPbs = append(sortedPlayerPbs, PlayerAndTotal{
@@ -310,7 +309,7 @@ func main() {
 	sort.Slice(sortedPlayerPbs, func(a, b int) bool {
 		return sortedPlayerPbs[a].Total < sortedPlayerPbs[b].Total
 	})
-	for _,a := range sortedPlayerPbs {
+	for _, a := range sortedPlayerPbs {
 		fmt.Printf("%v - %v\n", a.Player, a.Total.String())
 	}
 
@@ -337,16 +336,16 @@ func main() {
 }
 
 type TimeAndDuration struct {
-	Id       string
-	Time     time.Time
-	Duration time.Duration
+	Id                string
+	Time              time.Time
+	Duration          time.Duration
 	FormattedDuration string
-	Players  string
+	Players           string
 }
 
 type PlayerAndTotal struct {
 	Player string
-	Total time.Duration
+	Total  time.Duration
 }
 
 func formatDuration(dString string) string {

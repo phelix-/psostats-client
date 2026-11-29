@@ -3,28 +3,30 @@ package server
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/gofiber/fiber/v2"
-	"github.com/phelix-/psostats/v2/pkg/model"
-	"github.com/phelix-/psostats/v2/server/internal/db"
 	"log"
 	"sort"
 	"strconv"
 	"text/template"
 	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/phelix-/psostats/v2/pkg/model"
+	"github.com/phelix-/psostats/v2/server/internal/db"
 )
 
-func (s *Server) GamePageV3(c *fiber.Ctx) error {
+func (s *Server) GamePageV3(c fiber.Ctx) error {
+	ctx := c.Context()
 	gameId := c.Params("gameId")
 	gem, err := strconv.Atoi(c.Params("gem"))
 	if err != nil {
 		gem = -1
 	}
-	fullGame, err := db.GetFullGame(gameId, s.dynamoClient)
+	fullGame, err := db.GetFullGame(gameId, s.dynamoClient, ctx)
 	if err != nil {
 		return err
 	}
 
-	game, err := db.GetGame(gameId, gem, s.dynamoClient)
+	game, err := db.GetGame(gameId, gem, s.dynamoClient, ctx)
 	if err != nil {
 		return err
 	}
@@ -35,22 +37,22 @@ func (s *Server) GamePageV3(c *fiber.Ctx) error {
 	}
 	playerDataFrames := make(map[int][]model.DataFrame)
 	if fullGame.P1Gzip != nil {
-		if dataFrames, err := db.GetDataFrames(gameId, 1, s.dynamoClient); err == nil {
+		if dataFrames, err := db.GetDataFrames(gameId, 1, s.dynamoClient, ctx); err == nil {
 			playerDataFrames[0] = dataFrames
 		}
 	}
 	if fullGame.P2Gzip != nil {
-		if dataFrames, err := db.GetDataFrames(gameId, 2, s.dynamoClient); err == nil {
+		if dataFrames, err := db.GetDataFrames(gameId, 2, s.dynamoClient, ctx); err == nil {
 			playerDataFrames[1] = dataFrames
 		}
 	}
 	if fullGame.P3Gzip != nil {
-		if dataFrames, err := db.GetDataFrames(gameId, 3, s.dynamoClient); err == nil {
+		if dataFrames, err := db.GetDataFrames(gameId, 3, s.dynamoClient, ctx); err == nil {
 			playerDataFrames[2] = dataFrames
 		}
 	}
 	if fullGame.P4Gzip != nil {
-		if dataFrames, err := db.GetDataFrames(gameId, 4, s.dynamoClient); err == nil {
+		if dataFrames, err := db.GetDataFrames(gameId, 4, s.dynamoClient, ctx); err == nil {
 			playerDataFrames[3] = dataFrames
 		}
 	}
@@ -240,18 +242,19 @@ func (s *Server) GamePageV3(c *fiber.Ctx) error {
 	return err
 }
 
-func (s *Server) GamePageV4(c *fiber.Ctx) error {
+func (s *Server) GamePageV4(c fiber.Ctx) error {
+	ctx := c.Context()
 	gameId := c.Params("gameId")
 	gem, err := strconv.Atoi(c.Params("gem"))
 	if err != nil {
 		gem = -1
 	}
-	fullGame, err := db.GetFullGame(gameId, s.dynamoClient)
+	fullGame, err := db.GetFullGame(gameId, s.dynamoClient, ctx)
 	if err != nil {
 		return err
 	}
 
-	game, err := db.GetGame(gameId, gem, s.dynamoClient)
+	game, err := db.GetGame(gameId, gem, s.dynamoClient, ctx)
 	if err != nil {
 		return err
 	}
@@ -262,22 +265,22 @@ func (s *Server) GamePageV4(c *fiber.Ctx) error {
 	}
 	playerDataFrames := make(map[int][]model.DataFrame)
 	if fullGame.P1Gzip != nil {
-		if dataFrames, err := db.GetDataFrames(gameId, 1, s.dynamoClient); err == nil {
+		if dataFrames, err := db.GetDataFrames(gameId, 1, s.dynamoClient, ctx); err == nil {
 			playerDataFrames[0] = dataFrames
 		}
 	}
 	if fullGame.P2Gzip != nil {
-		if dataFrames, err := db.GetDataFrames(gameId, 2, s.dynamoClient); err == nil {
+		if dataFrames, err := db.GetDataFrames(gameId, 2, s.dynamoClient, ctx); err == nil {
 			playerDataFrames[1] = dataFrames
 		}
 	}
 	if fullGame.P3Gzip != nil {
-		if dataFrames, err := db.GetDataFrames(gameId, 3, s.dynamoClient); err == nil {
+		if dataFrames, err := db.GetDataFrames(gameId, 3, s.dynamoClient, ctx); err == nil {
 			playerDataFrames[2] = dataFrames
 		}
 	}
 	if fullGame.P4Gzip != nil {
-		if dataFrames, err := db.GetDataFrames(gameId, 4, s.dynamoClient); err == nil {
+		if dataFrames, err := db.GetDataFrames(gameId, 4, s.dynamoClient, ctx); err == nil {
 			playerDataFrames[3] = dataFrames
 		}
 	}

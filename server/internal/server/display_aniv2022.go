@@ -1,27 +1,30 @@
 package server
 
 import (
+	"context"
 	"fmt"
-	"github.com/gofiber/fiber/v2"
-	"github.com/phelix-/psostats/v2/pkg/model"
-	"github.com/phelix-/psostats/v2/pkg/psoclasses"
-	"github.com/phelix-/psostats/v2/server/internal/db"
 	"log"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/phelix-/psostats/v2/pkg/model"
+	"github.com/phelix-/psostats/v2/pkg/psoclasses"
+	"github.com/phelix-/psostats/v2/server/internal/db"
 )
 
-func (s *Server) Anniv2022RecordsPage(c *fiber.Ctx) error {
-	overallCounters, questCounters := s.getCounters(2022, s.anniversaryNamesInOrder)
-	records, err := db.GetQuestRecords(db.Anniv2021RecordsTable, s.dynamoClient)
+func (s *Server) Anniv2022RecordsPage(c fiber.Ctx) error {
+	ctx := c.Context()
+	overallCounters, questCounters := s.getCounters(2022, s.anniversaryNamesInOrder, ctx)
+	records, err := db.GetQuestRecords(db.Anniv2021RecordsTable, s.dynamoClient, ctx)
 	if err != nil {
 		log.Printf("get recent games %v", err)
 		c.Status(500)
 		return err
 	}
-	recordHistory, err := db.GetQuestRecords(db.AnnivRecordHistory, s.dynamoClient)
+	recordHistory, err := db.GetQuestRecords(db.AnnivRecordHistory, s.dynamoClient, ctx)
 	sortedRecordHistory := s.sortRecordHistory(recordHistory, s.anniversaryNamesInOrder)
 	//for class, meseta := range overallCounters.ClassMesetaCharged {
 	//	fmt.Printf("%s - %02f\n", class, float64(meseta)/float64(overallCounters.ClassUse[class]))
@@ -54,7 +57,7 @@ func (s *Server) Anniv2022RecordsPage(c *fiber.Ctx) error {
 			"Tower",
 			"Crater",
 			"Desert"},
-		TopLaps:        s.getTopLaps("a2022", s.anniversaryNamesInOrder),
+		TopLaps:        s.getTopLaps("a2022", s.anniversaryNamesInOrder, ctx),
 		OverallCounter: overallCounters,
 		QuestCounters:  questCounters,
 		Records:        sortedRecs,
@@ -140,7 +143,7 @@ func (s *Server) sortRecordHistory(games []model.Game, questNames []string) map[
 	return gamesByQuest
 }
 
-func (s *Server) getCounters(year int, questNames []string) (QuestCounters, map[string]QuestCounters) {
+func (s *Server) getCounters(year int, questNames []string, ctx context.Context) (QuestCounters, map[string]QuestCounters) {
 	questCounters := make(map[string]QuestCounters)
 
 	overallCounter := QuestCounters{
@@ -170,7 +173,7 @@ func (s *Server) getCounters(year int, questNames []string) (QuestCounters, map[
 		tableName = db.Anniv2026Stats
 	}
 
-	if counters, err := db.GetAnniversaryCounters(tableName, s.dynamoClient); err == nil {
+	if counters, err := db.GetAnniversaryCounters(tableName, s.dynamoClient, ctx); err == nil {
 		for _, counter := range counters {
 			if counterForQuest, found := questCounters[counter.Key]; found {
 				if counter.Counter == "MesetaCharged" {
@@ -230,10 +233,10 @@ func (s *Server) getCounters(year int, questNames []string) (QuestCounters, map[
 	return overallCounter, questCounters
 }
 
-func (s *Server) getTopLaps(questSeries string, questNames []string) []AnniversaryTimes {
+func (s *Server) getTopLaps(questSeries string, questNames []string, ctx context.Context) []AnniversaryTimes {
 	anniversaryTimes := make([]AnniversaryTimes, 0)
 	timesByPlayer := make(map[string]map[string]db.QuestSeriesPb)
-	if pbs, err := db.GetQuestSeriesPbs(questSeries, s.dynamoClient); err == nil {
+	if pbs, err := db.GetQuestSeriesPbs(questSeries, s.dynamoClient, ctx); err == nil {
 		for _, pb := range pbs {
 			annivTimes, found := timesByPlayer[pb.User]
 			if !found {

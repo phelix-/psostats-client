@@ -3,20 +3,23 @@ package db
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/dynamodb"
-	"github.com/aws/aws-sdk-go/service/dynamodb/dynamodbattribute"
-	"github.com/aws/aws-sdk-go/service/dynamodb/expression"
-	"github.com/phelix-/psostats/v2/pkg/model"
-	"github.com/phelix-/psostats/v2/pkg/psoclasses"
 	"io"
 	"log"
 	"sort"
 	"strconv"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/phelix-/psostats/v2/pkg/model"
+	"github.com/phelix-/psostats/v2/pkg/psoclasses"
 )
 
 const (
@@ -47,7 +50,7 @@ const (
 )
 
 type PsoStatsDb struct {
-	dynamoClient *dynamodb.DynamoDB
+	dynamoClient *dynamodb.Client
 }
 
 func getCategoryFromQuest(questRun model.QuestRun) string {
@@ -64,13 +67,13 @@ func getCategoryString(numPlayers int, pbCategory bool) string {
 	return category
 }
 
-func WriteGameById(questRun *model.QuestRun, dynamoClient *dynamodb.DynamoDB) (string, error) {
-	gameId, err := incrementAndGetGameId(dynamoClient)
+func WriteGameById(questRun *model.QuestRun, ctx context.Context, dynamoClient *dynamodb.Client) (string, error) {
+	gameId, err := incrementAndGetGameId(dynamoClient, ctx)
 	if err != nil {
 		return "", err
 	}
 	questRun.Id = fmt.Sprintf("%d", gameId)
-	_ = writeDataFrames(questRun, dynamoClient)
+	_ = writeDataFrames(questRun, dynamoClient, ctx)
 	questRun.DataFrames = make([]model.DataFrame, 0)
 	gameGzip, err := Compress(questRun)
 	if err != nil {
@@ -101,7 +104,7 @@ func WriteGameById(questRun *model.QuestRun, dynamoClient *dynamodb.DynamoDB) (s
 		game.P4HasStats = true
 	}
 
-	marshalled, err := dynamodbattribute.MarshalMap(game)
+	marshalled, err := attributevalue.MarshalMap(game)
 	if err != nil {
 		return "", err
 	}
@@ -112,15 +115,15 @@ func WriteGameById(questRun *model.QuestRun, dynamoClient *dynamodb.DynamoDB) (s
 		Item:      marshalled,
 		TableName: aws.String(GamesByIdTable),
 	}
-	_, err = dynamoClient.PutItem(input2)
+	_, err = dynamoClient.PutItem(ctx, input2)
 	if err != nil {
 		return "", err
 	}
-	err = incrementOverallQuestCount(game.Episode, game.Quest, dynamoClient)
+	err = incrementOverallQuestCount(game.Episode, game.Quest, dynamoClient, ctx)
 	if err != nil {
 		return "", err
 	}
-	err = writeRecentGame(game, dynamoClient)
+	err = writeRecentGame(game, dynamoClient, ctx)
 	return game.Id, err
 }
 
@@ -142,7 +145,7 @@ type QuestDataFrameItem struct {
 	CompressedDataFrames []byte
 }
 
-func writeDataFrames(questRun *model.QuestRun, db *dynamodb.DynamoDB) error {
+func writeDataFrames(questRun *model.QuestRun, db *dynamodb.Client, ctx context.Context) error {
 	buffer := new(bytes.Buffer)
 	writer := gzip.NewWriter(buffer)
 	jsonQuestBytes, err := json.Marshal(questRun.DataFrames)
@@ -162,7 +165,7 @@ func writeDataFrames(questRun *model.QuestRun, db *dynamodb.DynamoDB) error {
 		QuestAndPlayerId:     fmt.Sprintf("%s_%d", questRun.Id, index),
 		CompressedDataFrames: buffer.Bytes(),
 	}
-	marshalled, err := dynamodbattribute.MarshalMap(item)
+	marshalled, err := attributevalue.MarshalMap(item)
 	if err != nil {
 		return err
 	}
@@ -171,26 +174,27 @@ func writeDataFrames(questRun *model.QuestRun, db *dynamodb.DynamoDB) error {
 		Item:      marshalled,
 		TableName: aws.String(QuestDataFramesTable),
 	}
-	_, err = db.PutItem(putItem)
+	_, err = db.PutItem(ctx, putItem)
 	return err
 }
 
-func GetDataFrames(gameId string, gem int, db *dynamodb.DynamoDB) ([]model.DataFrame, error) {
+func GetDataFrames(gameId string, gem int, db *dynamodb.Client, ctx context.Context) ([]model.DataFrame, error) {
 	questDataFrameItem := QuestDataFrameItem{}
 	questAndCategory := fmt.Sprintf("%s_%d", gameId, gem)
-	primaryKey := dynamodb.AttributeValue{
-		S: aws.String(questAndCategory),
+	primaryKey, err := attributevalue.Marshal(questAndCategory)
+	if err != nil {
+		return nil, err
 	}
 	getItem := dynamodb.GetItemInput{
 		TableName: aws.String(QuestDataFramesTable),
-		Key:       map[string]*dynamodb.AttributeValue{"QuestAndPlayerId": &primaryKey},
+		Key:       map[string]types.AttributeValue{"QuestAndPlayerId": primaryKey},
 	}
-	item, err := db.GetItem(&getItem)
+	item, err := db.GetItem(ctx, &getItem)
 	if err != nil || item.Item == nil {
 		return nil, err
 	}
 
-	err = dynamodbattribute.UnmarshalMap(item.Item, &questDataFrameItem)
+	err = attributevalue.UnmarshalMap(item.Item, &questDataFrameItem)
 	if err != nil {
 		return nil, err
 	}
@@ -209,8 +213,8 @@ func GetDataFrames(gameId string, gem int, db *dynamodb.DynamoDB) ([]model.DataF
 	return dataFrames, err
 }
 
-func AttachGameToId(questRun model.QuestRun, id string, dynamoClient *dynamodb.DynamoDB) error {
-	_ = writeDataFrames(&questRun, dynamoClient)
+func AttachGameToId(questRun model.QuestRun, id string, dynamoClient *dynamodb.Client, ctx context.Context) error {
+	_ = writeDataFrames(&questRun, dynamoClient, ctx)
 	questRun.DataFrames = make([]model.DataFrame, 0)
 	gameGzip, err := Compress(&questRun)
 	if err != nil {
@@ -220,14 +224,20 @@ func AttachGameToId(questRun model.QuestRun, id string, dynamoClient *dynamodb.D
 	if err != nil {
 		return err
 	}
-	key := make(map[string]*dynamodb.AttributeValue)
-	idAttribute := dynamodb.AttributeValue{S: aws.String(id)}
-	key["Id"] = &idAttribute
-	gzipAttribute := dynamodb.AttributeValue{B: gameGzip}
-	values := make(map[string]*dynamodb.AttributeValue)
-	values[":g"] = &gzipAttribute
-	trueAttribute := dynamodb.AttributeValue{BOOL: aws.Bool(true)}
-	values[":h"] = &trueAttribute
+	key := make(map[string]types.AttributeValue)
+	idAttribute, err := attributevalue.Marshal(id)
+	if err != nil {
+		return err
+	}
+	key["Id"] = idAttribute
+	gzipAttribute, err := attributevalue.Marshal(gameGzip)
+	if err != nil {
+		return err
+	}
+	values := make(map[string]types.AttributeValue)
+	values[":g"] = gzipAttribute
+	trueAttribute, err := attributevalue.Marshal(true)
+	values[":h"] = trueAttribute
 
 	putItemInput := dynamodb.UpdateItemInput{
 		Key:                       key,
@@ -235,19 +245,26 @@ func AttachGameToId(questRun model.QuestRun, id string, dynamoClient *dynamodb.D
 		ExpressionAttributeValues: values,
 		TableName:                 aws.String(GamesByIdTable),
 	}
-	_, err = dynamoClient.UpdateItem(&putItemInput)
+	_, err = dynamoClient.UpdateItem(ctx, &putItemInput)
 	if err != nil {
 		return err
 	}
 
 	month := questRun.QuestStartTime.UTC().Format("01/2006")
-	monthAttribute := dynamodb.AttributeValue{S: aws.String(month)}
-	byMonthKey := map[string]*dynamodb.AttributeValue{
-		"IdInt": {N: aws.String(id)},
-		"Month": &monthAttribute,
+	monthAttribute, err := attributevalue.Marshal(month)
+	if err != nil {
+		return err
 	}
-	values = map[string]*dynamodb.AttributeValue{
-		":h": &trueAttribute,
+	idAttributeValue, err := attributevalue.Marshal(id)
+	if err != nil {
+		return err
+	}
+	byMonthKey := map[string]types.AttributeValue{
+		"IdInt": idAttributeValue,
+		"Month": monthAttribute,
+	}
+	values = map[string]types.AttributeValue{
+		":h": trueAttribute,
 	}
 
 	putItemInput = dynamodb.UpdateItemInput{
@@ -256,25 +273,34 @@ func AttachGameToId(questRun model.QuestRun, id string, dynamoClient *dynamodb.D
 		ExpressionAttributeValues: values,
 		TableName:                 aws.String(RecentGamesByMonth),
 	}
-	_, err = dynamoClient.UpdateItem(&putItemInput)
+	_, err = dynamoClient.UpdateItem(ctx, &putItemInput)
 	return err
 }
 
-func AddPovToRecord(tableName string, questRun model.QuestRun, dynamoClient *dynamodb.DynamoDB) error {
+func AddPovToRecord(tableName string, questRun model.QuestRun, dynamoClient *dynamodb.Client, ctx context.Context) error {
 	gameSummary := summaryFromQuestRun(questRun)
 	playerIndex, err := getPlayerIndex(questRun)
 	if err != nil {
 		return err
 	}
-	questName := dynamodb.AttributeValue{S: aws.String(gameSummary.Quest)}
-	category := dynamodb.AttributeValue{S: aws.String(gameSummary.Category)}
-	key := map[string]*dynamodb.AttributeValue{
-		"Quest":    &questName,
-		"Category": &category,
+	questName, err := attributevalue.Marshal(gameSummary.Quest)
+	if err != nil {
+		return err
 	}
-	trueAttribute := dynamodb.AttributeValue{BOOL: aws.Bool(true)}
-	values := map[string]*dynamodb.AttributeValue{
-		":h": &trueAttribute,
+	category, err := attributevalue.Marshal(gameSummary.Category)
+	if err != nil {
+		return err
+	}
+	key := map[string]types.AttributeValue{
+		"Quest":    questName,
+		"Category": category,
+	}
+	trueAttribute, err := attributevalue.Marshal(true)
+	if err != nil {
+		return err
+	}
+	values := map[string]types.AttributeValue{
+		":h": trueAttribute,
 	}
 
 	updateItemInput := dynamodb.UpdateItemInput{
@@ -283,13 +309,13 @@ func AddPovToRecord(tableName string, questRun model.QuestRun, dynamoClient *dyn
 		ExpressionAttributeValues: values,
 		TableName:                 aws.String(tableName),
 	}
-	_, err = dynamoClient.UpdateItem(&updateItemInput)
+	_, err = dynamoClient.UpdateItem(ctx, &updateItemInput)
 	return err
 }
 
-func writeRecentGame(game model.Game, dynamoClient *dynamodb.DynamoDB) error {
+func writeRecentGame(game model.Game, dynamoClient *dynamodb.Client, ctx context.Context) error {
 	month := game.Timestamp.UTC().Format("01/2006")
-	marshalled, err := dynamodbattribute.MarshalMap(game)
+	marshalled, err := attributevalue.MarshalMap(game)
 	if err != nil {
 		return err
 	}
@@ -301,15 +327,16 @@ func writeRecentGame(game model.Game, dynamoClient *dynamodb.DynamoDB) error {
 	delete(marshalled, "P3Gzip")
 	delete(marshalled, "P4Gzip")
 	delete(marshalled, "QuestAndCategory")
-	monthAttribute := dynamodb.AttributeValue{
-		S: aws.String(month),
+	monthAttribute, err := attributevalue.Marshal(month)
+	if err != nil {
+		return err
 	}
-	marshalled["Month"] = &monthAttribute
+	marshalled["Month"] = monthAttribute
 	input := &dynamodb.PutItemInput{
 		Item:      marshalled,
 		TableName: aws.String(RecentGamesByMonth),
 	}
-	_, err = dynamoClient.PutItem(input)
+	_, err = dynamoClient.PutItem(ctx, input)
 	return err
 }
 
@@ -331,9 +358,9 @@ func Compress(data any) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-func writeRecord(tableName string, questRun *model.QuestRun, dynamoClient *dynamodb.DynamoDB) (model.Game, error) {
+func writeRecord(tableName string, questRun *model.QuestRun, dynamoClient *dynamodb.Client, ctx context.Context) (model.Game, error) {
 	gameSummary := summaryFromQuestRun(*questRun)
-	marshalledSummary, err := dynamodbattribute.MarshalMap(gameSummary)
+	marshalledSummary, err := attributevalue.MarshalMap(gameSummary)
 	delete(marshalledSummary, "GameGzip")
 	delete(marshalledSummary, "P1Gzip")
 	delete(marshalledSummary, "P2Gzip")
@@ -348,12 +375,12 @@ func writeRecord(tableName string, questRun *model.QuestRun, dynamoClient *dynam
 		Item:      marshalledSummary,
 		TableName: aws.String(tableName),
 	}
-	_, err = dynamoClient.PutItem(gamesByQuestInput)
+	_, err = dynamoClient.PutItem(ctx, gamesByQuestInput)
 	return gameSummary, err
 }
 
-func writeRecordHistory(tableName string, summary model.Game, dynamoClient *dynamodb.DynamoDB) error {
-	marshalledSummary, err := dynamodbattribute.MarshalMap(summary)
+func writeRecordHistory(tableName string, summary model.Game, dynamoClient *dynamodb.Client, ctx context.Context) error {
+	marshalledSummary, err := attributevalue.MarshalMap(summary)
 	delete(marshalledSummary, "GameGzip")
 	delete(marshalledSummary, "P1Gzip")
 	delete(marshalledSummary, "P2Gzip")
@@ -368,18 +395,18 @@ func writeRecordHistory(tableName string, summary model.Game, dynamoClient *dyna
 		Item:      marshalledSummary,
 		TableName: aws.String(tableName),
 	}
-	_, err = dynamoClient.PutItem(gamesByQuestInput)
+	_, err = dynamoClient.PutItem(ctx, gamesByQuestInput)
 	return err
 }
 
-func WriteGameByQuestRecord(questRun *model.QuestRun, dynamoClient *dynamodb.DynamoDB) error {
-	_, err := writeRecord(QuestRecordsTable, questRun, dynamoClient)
+func WriteGameByQuestRecord(questRun *model.QuestRun, dynamoClient *dynamodb.Client, ctx context.Context) error {
+	_, err := writeRecord(QuestRecordsTable, questRun, dynamoClient, ctx)
 	return err
 }
 
-func WriteAnniv2026Record(questRun *model.QuestRun, dynamoClient *dynamodb.DynamoDB) error {
-	summary, err := writeRecord(Anniv2026RecordsTable, questRun, dynamoClient)
-	writeRecordHistory(Anniv2026RecordHistory, summary, dynamoClient)
+func WriteAnniv2026Record(questRun *model.QuestRun, dynamoClient *dynamodb.Client, ctx context.Context) error {
+	summary, err := writeRecord(Anniv2026RecordsTable, questRun, dynamoClient, ctx)
+	writeRecordHistory(Anniv2026RecordHistory, summary, dynamoClient, ctx)
 	return err
 }
 
@@ -388,7 +415,8 @@ func getRecord(
 	quest string,
 	numPlayers int,
 	pbCategory bool,
-	dynamoClient *dynamodb.DynamoDB,
+	dynamoClient *dynamodb.Client,
+	ctx context.Context,
 ) (*model.Game, error) {
 	category := getCategoryString(numPlayers, pbCategory)
 	requestExpression, err := expression.NewBuilder().
@@ -398,7 +426,7 @@ func getRecord(
 	if err != nil {
 		return nil, err
 	}
-	result, err := dynamoClient.Query(&dynamodb.QueryInput{
+	result, err := dynamoClient.Query(ctx, &dynamodb.QueryInput{
 		ExpressionAttributeNames:  requestExpression.Names(),
 		ExpressionAttributeValues: requestExpression.Values(),
 		KeyConditionExpression:    requestExpression.KeyCondition(),
@@ -408,7 +436,7 @@ func getRecord(
 		return nil, err
 	}
 	games := make([]model.Game, 0)
-	err = dynamodbattribute.UnmarshalListOfMaps(result.Items, &games)
+	err = attributevalue.UnmarshalListOfMaps(result.Items, &games)
 	if len(games) > 0 {
 		return &games[0], nil
 	} else {
@@ -416,47 +444,47 @@ func getRecord(
 	}
 }
 
-func GetQuestRecord(quest string, numPlayers int, pbCategory bool, dynamoClient *dynamodb.DynamoDB) (*model.Game, error) {
-	return getRecord(QuestRecordsTable, quest, numPlayers, pbCategory, dynamoClient)
+func GetQuestRecord(quest string, numPlayers int, pbCategory bool, dynamoClient *dynamodb.Client, ctx context.Context) (*model.Game, error) {
+	return getRecord(QuestRecordsTable, quest, numPlayers, pbCategory, dynamoClient, ctx)
 }
 
-func GetAnniv2023Record(quest string, numPlayers int, pbCategory bool, dynamoClient *dynamodb.DynamoDB) (*model.Game, error) {
-	return getRecord(Anniv2023RecordsTable, quest, numPlayers, pbCategory, dynamoClient)
+func GetAnniv2023Record(quest string, numPlayers int, pbCategory bool, dynamoClient *dynamodb.Client, ctx context.Context) (*model.Game, error) {
+	return getRecord(Anniv2023RecordsTable, quest, numPlayers, pbCategory, dynamoClient, ctx)
 }
 
-func GetAnniv2025Record(quest string, numPlayers int, pbCategory bool, dynamoClient *dynamodb.DynamoDB) (*model.Game, error) {
-	return getRecord(Anniv2025RecordsTable, quest, numPlayers, pbCategory, dynamoClient)
+func GetAnniv2025Record(quest string, numPlayers int, pbCategory bool, dynamoClient *dynamodb.Client, ctx context.Context) (*model.Game, error) {
+	return getRecord(Anniv2025RecordsTable, quest, numPlayers, pbCategory, dynamoClient, ctx)
 }
 
-func GetAnniv2026Record(quest string, numPlayers int, pbCategory bool, dynamoClient *dynamodb.DynamoDB) (*model.Game, error) {
-	return getRecord(Anniv2026RecordsTable, quest, numPlayers, pbCategory, dynamoClient)
+func GetAnniv2026Record(quest string, numPlayers int, pbCategory bool, dynamoClient *dynamodb.Client, ctx context.Context) (*model.Game, error) {
+	return getRecord(Anniv2026RecordsTable, quest, numPlayers, pbCategory, dynamoClient, ctx)
 }
 
-func GetQuestRecords(tableName string, dynamoClient *dynamodb.DynamoDB) ([]model.Game, error) {
+func GetQuestRecords(tableName string, dynamoClient *dynamodb.Client, ctx context.Context) ([]model.Game, error) {
 	scanInput := dynamodb.ScanInput{
-		AttributesToGet: aws.StringSlice([]string{"Id", "Category", "Episode", "Quest",
+		AttributesToGet: []string{"Id", "Category", "Episode", "Quest",
 			"Time", "Player", "Timestamp", "PlayerNames", "PlayerClasses", "PlayerGcs",
-			"P1HasStats", "P2HasStats", "P3HasStats", "P4HasStats", "Points"}),
-		Limit:     aws.Int64(1000),
+			"P1HasStats", "P2HasStats", "P3HasStats", "P4HasStats", "Points"},
+		Limit:     aws.Int32(1000),
 		TableName: aws.String(tableName),
 	}
-	scan, err := dynamoClient.Scan(&scanInput)
+	scan, err := dynamoClient.Scan(ctx, &scanInput)
 	if err != nil {
 		return nil, err
 	}
 	games := make([]model.Game, 0)
-	err = dynamodbattribute.UnmarshalListOfMaps(scan.Items, &games)
+	err = attributevalue.UnmarshalListOfMaps(scan.Items, &games)
 	return games, err
 }
 
-func GetPlayerPbs(player string, dynamoClient *dynamodb.DynamoDB) ([]model.Game, error) {
+func GetPlayerPbs(player string, dynamoClient *dynamodb.Client, ctx context.Context) ([]model.Game, error) {
 	requestExpression, err := expression.NewBuilder().
 		WithKeyCondition(expression.KeyEqual(expression.Key("Player"), expression.Value(player))).
 		Build()
 	if err != nil {
 		return nil, err
 	}
-	result, err := dynamoClient.Query(&dynamodb.QueryInput{
+	result, err := dynamoClient.Query(ctx, &dynamodb.QueryInput{
 		ExpressionAttributeNames:  requestExpression.Names(),
 		ExpressionAttributeValues: requestExpression.Values(),
 		KeyConditionExpression:    requestExpression.KeyCondition(),
@@ -467,32 +495,32 @@ func GetPlayerPbs(player string, dynamoClient *dynamodb.DynamoDB) ([]model.Game,
 	}
 
 	games := make([]model.Game, 0)
-	err = dynamodbattribute.UnmarshalListOfMaps(result.Items, &games)
+	err = attributevalue.UnmarshalListOfMaps(result.Items, &games)
 	return games, err
 }
 
-func GetPlayerRecentGames(player string, dynamoClient *dynamodb.DynamoDB, limit int64) ([]model.Game, error) {
+func GetPlayerRecentGames(player string, dynamoClient *dynamodb.Client, ctx context.Context, limit int32) ([]model.Game, error) {
 	requestExpression, err := expression.NewBuilder().
 		WithKeyCondition(expression.KeyEqual(expression.Key("Player"), expression.Value(player))).
 		Build()
 	if err != nil {
 		return nil, err
 	}
-	result, err := dynamoClient.Query(&dynamodb.QueryInput{
+	result, err := dynamoClient.Query(ctx, &dynamodb.QueryInput{
 		ExpressionAttributeNames:  requestExpression.Names(),
 		ExpressionAttributeValues: requestExpression.Values(),
 		KeyConditionExpression:    requestExpression.KeyCondition(),
 		ScanIndexForward:          aws.Bool(false),
-		Limit:                     aws.Int64(limit),
+		Limit:                     aws.Int32(limit),
 		TableName:                 aws.String(RecentGamesByPlayerTable),
 	})
 	if err != nil {
 		return nil, err
 	}
 	games := make([]model.Game, 0)
-	err = dynamodbattribute.UnmarshalListOfMaps(result.Items, &games)
+	err = attributevalue.UnmarshalListOfMaps(result.Items, &games)
 	if len(result.Items) < int(limit) {
-		oldGames, err := GetPlayerRecentGamesOld(player, dynamoClient)
+		oldGames, err := GetPlayerRecentGamesOld(player, dynamoClient, ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -505,14 +533,14 @@ func GetPlayerRecentGames(player string, dynamoClient *dynamodb.DynamoDB, limit 
 	return games, err
 }
 
-func GetPlayerRecentGamesOld(player string, dynamoClient *dynamodb.DynamoDB) ([]model.Game, error) {
+func GetPlayerRecentGamesOld(player string, dynamoClient *dynamodb.Client, ctx context.Context) ([]model.Game, error) {
 	requestExpression, err := expression.NewBuilder().
 		WithKeyCondition(expression.KeyEqual(expression.Key("Player"), expression.Value(player))).
 		Build()
 	if err != nil {
 		return nil, err
 	}
-	result, err := dynamoClient.Query(&dynamodb.QueryInput{
+	result, err := dynamoClient.Query(ctx, &dynamodb.QueryInput{
 		ExpressionAttributeNames:  requestExpression.Names(),
 		ExpressionAttributeValues: requestExpression.Values(),
 		KeyConditionExpression:    requestExpression.KeyCondition(),
@@ -523,7 +551,7 @@ func GetPlayerRecentGamesOld(player string, dynamoClient *dynamodb.DynamoDB) ([]
 		return nil, err
 	}
 	games := make([]model.Game, 0)
-	err = dynamodbattribute.UnmarshalListOfMaps(result.Items, &games)
+	err = attributevalue.UnmarshalListOfMaps(result.Items, &games)
 	sort.Slice(games, func(i, j int) bool { return games[i].Timestamp.After(games[j].Timestamp) })
 	return games, err
 }
@@ -553,27 +581,27 @@ func questSeriesPbFromQuestRun(series string, questRun *model.QuestRun) *QuestSe
 	return &pb
 }
 
-func WriteQuestSeriesPb(series string, questRun *model.QuestRun, db *dynamodb.DynamoDB) error {
+func WriteQuestSeriesPb(series string, questRun *model.QuestRun, db *dynamodb.Client, ctx context.Context) error {
 	pb := questSeriesPbFromQuestRun(series, questRun)
-	marshalled, err := dynamodbattribute.MarshalMap(pb)
+	marshalled, err := attributevalue.MarshalMap(pb)
 	if err != nil {
 		return err
 	}
-	_, err = db.PutItem(&dynamodb.PutItemInput{
+	_, err = db.PutItem(ctx, &dynamodb.PutItemInput{
 		Item:      marshalled,
 		TableName: aws.String(QuestSeriesPbTable),
 	})
 	return err
 }
 
-func GetQuestSeriesPbs(series string, db *dynamodb.DynamoDB) ([]QuestSeriesPb, error) {
+func GetQuestSeriesPbs(series string, db *dynamodb.Client, ctx context.Context) ([]QuestSeriesPb, error) {
 	requestExpression, err := expression.NewBuilder().
 		WithKeyCondition(expression.KeyEqual(expression.Key("Series"), expression.Value(aws.String(series)))).
 		Build()
 	if err != nil {
 		return nil, err
 	}
-	result, err := db.Query(&dynamodb.QueryInput{
+	result, err := db.Query(ctx, &dynamodb.QueryInput{
 		ExpressionAttributeNames:  requestExpression.Names(),
 		ExpressionAttributeValues: requestExpression.Values(),
 		KeyConditionExpression:    requestExpression.KeyCondition(),
@@ -584,11 +612,11 @@ func GetQuestSeriesPbs(series string, db *dynamodb.DynamoDB) ([]QuestSeriesPb, e
 	}
 
 	pbs := make([]QuestSeriesPb, 0)
-	err = dynamodbattribute.UnmarshalListOfMaps(result.Items, &pbs)
+	err = attributevalue.UnmarshalListOfMaps(result.Items, &pbs)
 	return pbs, err
 }
 
-func GetQuestSeriesPb(series, user, quest string, db *dynamodb.DynamoDB) (*QuestSeriesPb, error) {
+func GetQuestSeriesPb(series, user, quest string, db *dynamodb.Client, ctx context.Context) (*QuestSeriesPb, error) {
 	userAndQuest := fmt.Sprintf("%s+%s", user, quest)
 	requestExpression, err := expression.NewBuilder().
 		WithKeyCondition(expression.KeyEqual(expression.Key("UserAndQuest"), expression.Value(userAndQuest)).
@@ -598,7 +626,7 @@ func GetQuestSeriesPb(series, user, quest string, db *dynamodb.DynamoDB) (*Quest
 		return nil, err
 	}
 
-	result, err := db.Query(&dynamodb.QueryInput{
+	result, err := db.Query(ctx, &dynamodb.QueryInput{
 		ExpressionAttributeNames:  requestExpression.Names(),
 		ExpressionAttributeValues: requestExpression.Values(),
 		KeyConditionExpression:    requestExpression.KeyCondition(),
@@ -612,26 +640,26 @@ func GetQuestSeriesPb(series, user, quest string, db *dynamodb.DynamoDB) (*Quest
 		return nil, nil
 	} else {
 		pb := QuestSeriesPb{}
-		err = dynamodbattribute.UnmarshalMap(result.Items[0], &pb)
+		err = attributevalue.UnmarshalMap(result.Items[0], &pb)
 		return &pb, err
 	}
 }
 
-func WriteAnniversaryStats(questRun model.QuestRun, db *dynamodb.DynamoDB) {
+func WriteAnniversaryStats(questRun model.QuestRun, db *dynamodb.Client, ctx context.Context) {
 	mesetaCharged := int64(questRun.MesetaCharged[len(questRun.MesetaCharged)-1])
-	addAnniversaryCounter(questRun.QuestName, "MesetaCharged", mesetaCharged, db)
-	addAnniversaryCounter(questRun.QuestName, fmt.Sprintf("MesetaCharged.%s", questRun.PlayerClass), mesetaCharged, db)
-	addAnniversaryCounter(questRun.QuestName, "Runs", 1, db)
-	addAnniversaryCounter(questRun.QuestName, "Moving", int64(questRun.TimeByState[2]+questRun.TimeByState[4]), db)
-	addAnniversaryCounter(questRun.QuestName, "Standing", int64(questRun.TimeByState[1]), db)
-	addAnniversaryCounter(questRun.QuestName, "Attacking", int64(questRun.TimeByState[5]+questRun.TimeByState[6]+questRun.TimeByState[7]), db)
-	addAnniversaryCounter(questRun.QuestName, "Casting", int64(questRun.TimeByState[8]), db)
-	addAnniversaryCounter(questRun.QuestName, "Deaths", int64(questRun.DeathCount), db)
-	addAnniversaryCounter(questRun.QuestName, fmt.Sprintf("ClassUse.%s", questRun.PlayerClass), 1, db)
-	addAnniversaryCounter(questRun.QuestName, fmt.Sprintf("SID.%d", questRun.AllPlayers[0].SectionId), 1, db)
-	addAnniversaryCounter(questRun.QuestName, fmt.Sprintf("Players.%d", len(questRun.AllPlayers)), 1, db)
-	addAnniversaryCounter(questRun.QuestName, fmt.Sprintf("Shifta.%d", getShifta(questRun)), 1, db)
-	addAnniversaryCounter(questRun.QuestName, questRun.SubmittedTime.Format("Day.060102"), 1, db)
+	addAnniversaryCounter(questRun.QuestName, "MesetaCharged", mesetaCharged, db, ctx)
+	addAnniversaryCounter(questRun.QuestName, fmt.Sprintf("MesetaCharged.%s", questRun.PlayerClass), mesetaCharged, db, ctx)
+	addAnniversaryCounter(questRun.QuestName, "Runs", 1, db, ctx)
+	addAnniversaryCounter(questRun.QuestName, "Moving", int64(questRun.TimeByState[2]+questRun.TimeByState[4]), db, ctx)
+	addAnniversaryCounter(questRun.QuestName, "Standing", int64(questRun.TimeByState[1]), db, ctx)
+	addAnniversaryCounter(questRun.QuestName, "Attacking", int64(questRun.TimeByState[5]+questRun.TimeByState[6]+questRun.TimeByState[7]), db, ctx)
+	addAnniversaryCounter(questRun.QuestName, "Casting", int64(questRun.TimeByState[8]), db, ctx)
+	addAnniversaryCounter(questRun.QuestName, "Deaths", int64(questRun.DeathCount), db, ctx)
+	addAnniversaryCounter(questRun.QuestName, fmt.Sprintf("ClassUse.%s", questRun.PlayerClass), 1, db, ctx)
+	addAnniversaryCounter(questRun.QuestName, fmt.Sprintf("SID.%d", questRun.AllPlayers[0].SectionId), 1, db, ctx)
+	addAnniversaryCounter(questRun.QuestName, fmt.Sprintf("Players.%d", len(questRun.AllPlayers)), 1, db, ctx)
+	addAnniversaryCounter(questRun.QuestName, fmt.Sprintf("Shifta.%d", getShifta(questRun)), 1, db, ctx)
+	addAnniversaryCounter(questRun.QuestName, questRun.SubmittedTime.Format("Day.060102"), 1, db, ctx)
 }
 
 func getShifta(questRun model.QuestRun) int {
@@ -646,21 +674,27 @@ func getShifta(questRun model.QuestRun) int {
 	return maxShifta
 }
 
-func addAnniversaryCounter(questName, counterName string, value int64, db *dynamodb.DynamoDB) {
-	stringValue := dynamodb.AttributeValue{N: aws.String(fmt.Sprintf("%d", value))}
-	update := dynamodb.AttributeValueUpdate{
-		Action: aws.String(dynamodb.AttributeActionAdd),
-		Value:  &stringValue,
+func addAnniversaryCounter(questName, counterName string, value int64, db *dynamodb.Client, ctx context.Context) {
+	stringValue, err := attributevalue.Marshal(value)
+	if err != nil {
+		log.Printf("Error updating counter '%s '%s' %s", questName, counterName, err)
 	}
-	counterAttr := dynamodb.AttributeValue{S: aws.String(counterName)}
-	questNameAttr := dynamodb.AttributeValue{S: aws.String(questName)}
+	counterAttr, err := attributevalue.Marshal(counterName)
+	if err != nil {
+		log.Printf("Error updating counter '%s '%s' %s", questName, counterName, err)
+	}
+	questNameAttr, err := attributevalue.Marshal(questName)
+	if err != nil {
+		log.Printf("Error updating counter '%s '%s' %s", questName, counterName, err)
+	}
 
 	updateItemInput := dynamodb.UpdateItemInput{
-		TableName:        aws.String(Anniv2026Stats),
-		Key:              map[string]*dynamodb.AttributeValue{"Key": &questNameAttr, "Counter": &counterAttr},
-		AttributeUpdates: map[string]*dynamodb.AttributeValueUpdate{"count": &update},
+		TableName:                 aws.String(Anniv2026Stats),
+		Key:                       map[string]types.AttributeValue{"Key": questNameAttr, "Counter": counterAttr},
+		UpdateExpression:          aws.String("ADD count :val"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":val": stringValue},
 	}
-	_, err := db.UpdateItem(&updateItemInput)
+	_, err = db.UpdateItem(ctx, &updateItemInput)
 	if err != nil {
 		log.Printf("Error updating counter '%s '%s' %s", questName, counterName, err)
 	}
@@ -672,22 +706,22 @@ type AnniversaryCounter struct {
 	Count   int64
 }
 
-func GetAnniversaryCounters(tableName string, db *dynamodb.DynamoDB) ([]AnniversaryCounter, error) {
+func GetAnniversaryCounters(tableName string, db *dynamodb.Client, ctx context.Context) ([]AnniversaryCounter, error) {
 	scanInput := dynamodb.ScanInput{
-		AttributesToGet: aws.StringSlice([]string{"Key", "Counter", "count"}),
-		Limit:           aws.Int64(1000),
+		AttributesToGet: []string{"Key", "Counter", "count"},
+		Limit:           aws.Int32(1000),
 		TableName:       aws.String(tableName),
 	}
-	scan, err := db.Scan(&scanInput)
+	scan, err := db.Scan(ctx, &scanInput)
 	if err != nil {
 		return nil, err
 	}
 	counters := make([]AnniversaryCounter, 0)
-	err = dynamodbattribute.UnmarshalListOfMaps(scan.Items, &counters)
+	err = attributevalue.UnmarshalListOfMaps(scan.Items, &counters)
 	return counters, err
 }
 
-func GetPlayerPB(quest, player string, numPlayers int, pbCategory bool, dynamoClient *dynamodb.DynamoDB) (*model.Game, error) {
+func GetPlayerPB(quest, player string, numPlayers int, pbCategory bool, dynamoClient *dynamodb.Client, ctx context.Context) (*model.Game, error) {
 	category := getCategoryString(numPlayers, pbCategory)
 	questAndCategory := fmt.Sprintf("%v+%v", quest, category)
 	requestExpression, err := expression.NewBuilder().
@@ -697,7 +731,7 @@ func GetPlayerPB(quest, player string, numPlayers int, pbCategory bool, dynamoCl
 	if err != nil {
 		return nil, err
 	}
-	result, err := dynamoClient.Query(&dynamodb.QueryInput{
+	result, err := dynamoClient.Query(ctx, &dynamodb.QueryInput{
 		ExpressionAttributeNames:  requestExpression.Names(),
 		ExpressionAttributeValues: requestExpression.Values(),
 		KeyConditionExpression:    requestExpression.KeyCondition(),
@@ -707,7 +741,7 @@ func GetPlayerPB(quest, player string, numPlayers int, pbCategory bool, dynamoCl
 		return nil, err
 	}
 	games := make([]model.Game, 0)
-	err = dynamodbattribute.UnmarshalListOfMaps(result.Items, &games)
+	err = attributevalue.UnmarshalListOfMaps(result.Items, &games)
 	if len(games) > 0 {
 		return &games[0], nil
 	} else {
@@ -715,9 +749,9 @@ func GetPlayerPB(quest, player string, numPlayers int, pbCategory bool, dynamoCl
 	}
 }
 
-func WritePlayerPb(questRun *model.QuestRun, dynamoClient *dynamodb.DynamoDB) error {
+func WritePlayerPb(questRun *model.QuestRun, dynamoClient *dynamodb.Client, ctx context.Context) error {
 	gameSummary := summaryFromQuestRun(*questRun)
-	marshalledSummary, err := dynamodbattribute.MarshalMap(gameSummary)
+	marshalledSummary, err := attributevalue.MarshalMap(gameSummary)
 	if err != nil {
 		return err
 	}
@@ -732,13 +766,13 @@ func WritePlayerPb(questRun *model.QuestRun, dynamoClient *dynamodb.DynamoDB) er
 		Item:      marshalledSummary,
 		TableName: aws.String(PlayerPbTable),
 	}
-	_, err = dynamoClient.PutItem(gamesByQuestInput)
+	_, err = dynamoClient.PutItem(ctx, gamesByQuestInput)
 	return err
 }
 
-func WriteGameByPlayer(questRun *model.QuestRun, dynamoClient *dynamodb.DynamoDB) error {
+func WriteGameByPlayer(questRun *model.QuestRun, dynamoClient *dynamodb.Client, ctx context.Context) error {
 	gameSummary := summaryFromQuestRun(*questRun)
-	marshalledSummary, err := dynamodbattribute.MarshalMap(gameSummary)
+	marshalledSummary, err := attributevalue.MarshalMap(gameSummary)
 	delete(marshalledSummary, "GameGzip")
 	delete(marshalledSummary, "P1Gzip")
 	delete(marshalledSummary, "P2Gzip")
@@ -753,52 +787,63 @@ func WriteGameByPlayer(questRun *model.QuestRun, dynamoClient *dynamodb.DynamoDB
 		Item:      marshalledSummary,
 		TableName: aws.String(RecentGamesByPlayerTable),
 	}
-	_, err = dynamoClient.PutItem(gamesByQuestInput)
+	_, err = dynamoClient.PutItem(ctx, gamesByQuestInput)
 	if err != nil {
 		return err
 	}
-	err = incrementPlayerQuestCount(questRun.UserName, int(questRun.Episode), questRun.QuestName, dynamoClient)
+	err = incrementPlayerQuestCount(questRun.UserName, int(questRun.Episode), questRun.QuestName, dynamoClient, ctx)
 	if err != nil {
 		return err
 	}
-	err = incrementPlayerClassCount(questRun.UserName, questRun.PlayerClass, dynamoClient)
+	err = incrementPlayerClassCount(questRun.UserName, questRun.PlayerClass, dynamoClient, ctx)
 	return err
 }
 
-func GetPlayerClassCounts(playerName string, dynamoClient *dynamodb.DynamoDB) (map[string]int, error) {
+func GetPlayerClassCounts(playerName string, dynamoClient *dynamodb.Client, ctx context.Context) (map[string]int, error) {
 	expr, err := expression.NewBuilder().
 		WithKeyCondition(expression.KeyEqual(expression.Key("Player"), expression.Value(playerName))).
 		Build()
 	if err != nil {
 		return nil, err
 	}
-	result, err := dynamoClient.Query(&dynamodb.QueryInput{
+	result, err := dynamoClient.Query(ctx, &dynamodb.QueryInput{
 		ExpressionAttributeNames:  expr.Names(),
 		ExpressionAttributeValues: expr.Values(),
 		KeyConditionExpression:    expr.KeyCondition(),
 		TableName:                 aws.String(PlayerClassCount),
 	})
+	if err != nil {
+		return nil, err
+	}
+
 	classUsage := map[string]int{}
 	for _, item := range result.Items {
-		class := item["Class"].S
-		count := item["count"].N
-		atoi, err := strconv.Atoi(*count)
+		classAttr, ok := item["Class"].(*types.AttributeValueMemberS)
+		if !ok {
+			continue
+		}
+		countAttr, ok := item["count"].(*types.AttributeValueMemberN)
+		if !ok {
+			continue
+		}
+
+		atoi, err := strconv.Atoi(countAttr.Value)
 		if err != nil {
 			return nil, err
 		}
-		classUsage[*class] = atoi
+		classUsage[classAttr.Value] = atoi
 	}
 	return classUsage, nil
 }
 
-func GetPlayerQuestCounts(playerName string, dynamoClient *dynamodb.DynamoDB) (map[string]int, error) {
+func GetPlayerQuestCounts(playerName string, dynamoClient *dynamodb.Client, ctx context.Context) (map[string]int, error) {
 	expr, err := expression.NewBuilder().
 		WithKeyCondition(expression.KeyEqual(expression.Key("Player"), expression.Value(playerName))).
 		Build()
 	if err != nil {
 		return nil, err
 	}
-	result, err := dynamoClient.Query(&dynamodb.QueryInput{
+	result, err := dynamoClient.Query(ctx, &dynamodb.QueryInput{
 		ExpressionAttributeNames:  expr.Names(),
 		ExpressionAttributeValues: expr.Values(),
 		KeyConditionExpression:    expr.KeyCondition(),
@@ -806,67 +851,85 @@ func GetPlayerQuestCounts(playerName string, dynamoClient *dynamodb.DynamoDB) (m
 	})
 	questsPlayed := map[string]int{}
 	for _, item := range result.Items {
-		class := item["Quest"].S
-		count := item["count"].N
-		atoi, err := strconv.Atoi(*count)
+		class, ok := item["Quest"].(*types.AttributeValueMemberS)
+		if !ok {
+			continue
+		}
+		count, ok := item["count"].(*types.AttributeValueMemberN)
+		if !ok {
+			continue
+		}
+		atoi, err := strconv.Atoi(count.Value)
 		if err != nil {
 			return nil, err
 		}
-		questsPlayed[*class] = atoi
+		questsPlayed[class.Value] = atoi
 	}
 	return questsPlayed, nil
 }
 
-func incrementPlayerQuestCount(playerName string, episode int, questName string, dynamoClient *dynamodb.DynamoDB) error {
-	oneValue := dynamodb.AttributeValue{N: aws.String("1")}
-	update := dynamodb.AttributeValueUpdate{
-		Action: aws.String(dynamodb.AttributeActionAdd),
-		Value:  &oneValue,
+func incrementPlayerQuestCount(playerName string, episode int, questName string, dynamoClient *dynamodb.Client, ctx context.Context) error {
+	oneValue, err := attributevalue.Marshal(1)
+	if err != nil {
+		return err
 	}
-	playerNameAttr := dynamodb.AttributeValue{S: aws.String(playerName)}
-	questNameAttr := dynamodb.AttributeValue{S: aws.String(fmt.Sprintf("%d_%v", episode, questName))}
-
+	playerNameAttr, err := attributevalue.Marshal(playerName)
+	if err != nil {
+		return err
+	}
+	questNameAttr, err := attributevalue.Marshal(fmt.Sprintf("%d_%v", episode, questName))
+	if err != nil {
+		return err
+	}
 	updateItemInput := dynamodb.UpdateItemInput{
-		TableName:        aws.String(PlayerQuestCount),
-		Key:              map[string]*dynamodb.AttributeValue{"Player": &playerNameAttr, "Quest": &questNameAttr},
-		AttributeUpdates: map[string]*dynamodb.AttributeValueUpdate{"count": &update},
+		TableName:                 aws.String(PlayerQuestCount),
+		Key:                       map[string]types.AttributeValue{"Player": playerNameAttr, "Quest": questNameAttr},
+		UpdateExpression:          aws.String("ADD count :val"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":val": oneValue},
 	}
-	_, err := dynamoClient.UpdateItem(&updateItemInput)
+	_, err = dynamoClient.UpdateItem(ctx, &updateItemInput)
 	return err
 }
 
-func incrementPlayerClassCount(playerName string, className string, dynamoClient *dynamodb.DynamoDB) error {
-	oneValue := dynamodb.AttributeValue{N: aws.String("1")}
-	update := dynamodb.AttributeValueUpdate{
-		Action: aws.String(dynamodb.AttributeActionAdd),
-		Value:  &oneValue,
+func incrementPlayerClassCount(playerName string, className string, dynamoClient *dynamodb.Client, ctx context.Context) error {
+	oneValue, err := attributevalue.Marshal(1)
+	if err != nil {
+		return err
 	}
-	playerNameAttr := dynamodb.AttributeValue{S: aws.String(playerName)}
-	questNameAttr := dynamodb.AttributeValue{S: aws.String(className)}
-
+	playerNameAttr, err := attributevalue.Marshal(playerName)
+	if err != nil {
+		return err
+	}
+	classNameAttr, err := attributevalue.Marshal(className)
+	if err != nil {
+		return err
+	}
 	updateItemInput := dynamodb.UpdateItemInput{
-		TableName:        aws.String(PlayerClassCount),
-		Key:              map[string]*dynamodb.AttributeValue{"Player": &playerNameAttr, "Class": &questNameAttr},
-		AttributeUpdates: map[string]*dynamodb.AttributeValueUpdate{"count": &update},
+		TableName:                 aws.String(PlayerClassCount),
+		Key:                       map[string]types.AttributeValue{"Player": playerNameAttr, "Class": classNameAttr},
+		UpdateExpression:          aws.String("ADD count :val"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":val": oneValue},
 	}
-	_, err := dynamoClient.UpdateItem(&updateItemInput)
+	_, err = dynamoClient.UpdateItem(ctx, &updateItemInput)
 	return err
 }
 
-func incrementOverallQuestCount(episode int, questName string, dynamoClient *dynamodb.DynamoDB) error {
-	oneValue := dynamodb.AttributeValue{N: aws.String("1")}
-	update := dynamodb.AttributeValueUpdate{
-		Action: aws.String(dynamodb.AttributeActionAdd),
-		Value:  &oneValue,
+func incrementOverallQuestCount(episode int, questName string, dynamoClient *dynamodb.Client, ctx context.Context) error {
+	oneValue, err := attributevalue.Marshal(1)
+	if err != nil {
+		return err
 	}
-	questNameAttr := dynamodb.AttributeValue{S: aws.String(fmt.Sprintf("%d_%v", episode, questName))}
-
+	questNameAttr, err := attributevalue.Marshal(fmt.Sprintf("%d_%v", episode, questName))
+	if err != nil {
+		return err
+	}
 	updateItemInput := dynamodb.UpdateItemInput{
-		TableName:        aws.String(OverallQuestCount),
-		Key:              map[string]*dynamodb.AttributeValue{"Quest": &questNameAttr},
-		AttributeUpdates: map[string]*dynamodb.AttributeValueUpdate{"count": &update},
+		TableName:                 aws.String(OverallQuestCount),
+		Key:                       map[string]types.AttributeValue{"Quest": questNameAttr},
+		UpdateExpression:          aws.String("ADD count :val"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":val": oneValue},
 	}
-	_, err := dynamoClient.UpdateItem(&updateItemInput)
+	_, err = dynamoClient.UpdateItem(ctx, &updateItemInput)
 	return err
 }
 
@@ -908,29 +971,28 @@ func summaryFromQuestRun(questRun model.QuestRun) model.Game {
 	}
 }
 
-func incrementAndGetGameId(dynamoClient *dynamodb.DynamoDB) (int, error) {
-	value := dynamodb.AttributeValue{
-		N: aws.String("1"),
-	}
-	update := dynamodb.AttributeValueUpdate{
-		Action: aws.String(dynamodb.AttributeActionAdd),
-		Value:  &value,
-	}
-	primaryKey := dynamodb.AttributeValue{
-		S: aws.String(gameCountPrimaryKey),
-	}
-	updateItemInput := dynamodb.UpdateItemInput{
-		TableName:        aws.String(GameCountTable),
-		Key:              map[string]*dynamodb.AttributeValue{"key": &primaryKey},
-		AttributeUpdates: map[string]*dynamodb.AttributeValueUpdate{"count": &update},
-		ReturnValues:     aws.String(dynamodb.ReturnValueUpdatedNew),
-	}
-	item, err := dynamoClient.UpdateItem(&updateItemInput)
+func incrementAndGetGameId(dynamoClient *dynamodb.Client, ctx context.Context) (int, error) {
+	value, err := attributevalue.Marshal(1)
 	if err != nil {
 		return -1, err
 	}
-	gameIdString := item.Attributes["count"].N
-	gameId, err := strconv.Atoi(*gameIdString)
+	primaryKey, err := attributevalue.Marshal(gameCountPrimaryKey)
+	if err != nil {
+		return -1, err
+	}
+	updateItemInput := dynamodb.UpdateItemInput{
+		TableName:                 aws.String(GameCountTable),
+		Key:                       map[string]types.AttributeValue{"key": primaryKey},
+		UpdateExpression:          aws.String("ADD count :val"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":val": value},
+		ReturnValues:              types.ReturnValueUpdatedNew,
+	}
+	item, err := dynamoClient.UpdateItem(ctx, &updateItemInput)
+	if err != nil {
+		return -1, err
+	}
+	gameIdString := item.Attributes["count"].(*types.AttributeValueMemberN)
+	gameId, err := strconv.Atoi(gameIdString.Value)
 	if err != nil {
 		return -1, err
 	}
@@ -938,15 +1000,15 @@ func incrementAndGetGameId(dynamoClient *dynamodb.DynamoDB) (int, error) {
 	return gameId, nil
 }
 
-func GetRecentGames(dynamoClient *dynamodb.DynamoDB) ([]model.Game, error) {
+func GetRecentGames(dynamoClient *dynamodb.Client, ctx context.Context) ([]model.Game, error) {
 	thisMonth := time.Now().UTC().Format("01/2006")
 	lastMonth := time.Now().UTC().AddDate(0, -1, 0).Format("01/2006")
-	games, err := GetGamesForMonth(thisMonth, 30, dynamoClient)
+	games, err := GetGamesForMonth(thisMonth, 30, dynamoClient, ctx)
 	if err != nil {
 		return nil, err
 	}
 	if len(games) < 30 {
-		lastMonthGames, err := GetGamesForMonth(lastMonth, 30, dynamoClient)
+		lastMonthGames, err := GetGamesForMonth(lastMonth, 30, dynamoClient, ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -960,19 +1022,19 @@ func GetRecentGames(dynamoClient *dynamodb.DynamoDB) ([]model.Game, error) {
 	return games, err
 }
 
-func GetGamesForMonth(month string, limit int, dynamoClient *dynamodb.DynamoDB) ([]model.Game, error) {
+func GetGamesForMonth(month string, limit int, dynamoClient *dynamodb.Client, ctx context.Context) ([]model.Game, error) {
 	requestExpression, err := expression.NewBuilder().
 		WithKeyCondition(expression.KeyEqual(expression.Key("Month"), expression.Value(month))).
 		Build()
 	if err != nil {
 		return nil, err
 	}
-	result, err := dynamoClient.Query(&dynamodb.QueryInput{
+	result, err := dynamoClient.Query(ctx, &dynamodb.QueryInput{
 		ExpressionAttributeNames:  requestExpression.Names(),
 		ExpressionAttributeValues: requestExpression.Values(),
 		KeyConditionExpression:    requestExpression.KeyCondition(),
 		ScanIndexForward:          aws.Bool(false),
-		Limit:                     aws.Int64(int64(limit)),
+		Limit:                     aws.Int32(int32(limit)),
 		TableName:                 aws.String(RecentGamesByMonth),
 	})
 
@@ -980,44 +1042,46 @@ func GetGamesForMonth(month string, limit int, dynamoClient *dynamodb.DynamoDB) 
 		return nil, err
 	}
 	games := make([]model.Game, 0)
-	err = dynamodbattribute.UnmarshalListOfMaps(result.Items, &games)
+	err = attributevalue.UnmarshalListOfMaps(result.Items, &games)
 	return games, err
 }
 
-func GetFullGame(gameId string, dynamoClient *dynamodb.DynamoDB) (*model.Game, error) {
+func GetFullGame(gameId string, dynamoClient *dynamodb.Client, ctx context.Context) (*model.Game, error) {
 	game := model.Game{}
-	primaryKey := dynamodb.AttributeValue{
-		S: aws.String(gameId),
+	primaryKey, err := attributevalue.Marshal(gameId)
+	if err != nil {
+		return nil, err
 	}
 	getItem := dynamodb.GetItemInput{
 		TableName: aws.String(GamesByIdTable),
-		Key:       map[string]*dynamodb.AttributeValue{"Id": &primaryKey},
+		Key:       map[string]types.AttributeValue{"Id": primaryKey},
 	}
-	item, err := dynamoClient.GetItem(&getItem)
+	item, err := dynamoClient.GetItem(ctx, &getItem)
 	if err != nil || item.Item == nil {
 		return nil, err
 	}
 
-	err = dynamodbattribute.UnmarshalMap(item.Item, &game)
+	err = attributevalue.UnmarshalMap(item.Item, &game)
 	return &game, err
 }
 
-func GetGame(gameId string, gem int, dynamoClient *dynamodb.DynamoDB) (*model.QuestRun, error) {
+func GetGame(gameId string, gem int, dynamoClient *dynamodb.Client, ctx context.Context) (*model.QuestRun, error) {
 	questRun := model.QuestRun{}
 	game := model.Game{}
-	primaryKey := dynamodb.AttributeValue{
-		S: aws.String(gameId),
+	primaryKey, err := attributevalue.Marshal(gameId)
+	if err != nil {
+		return nil, err
 	}
 	getItem := dynamodb.GetItemInput{
 		TableName: aws.String(GamesByIdTable),
-		Key:       map[string]*dynamodb.AttributeValue{"Id": &primaryKey},
+		Key:       map[string]types.AttributeValue{"Id": primaryKey},
 	}
-	item, err := dynamoClient.GetItem(&getItem)
+	item, err := dynamoClient.GetItem(ctx, &getItem)
 	if err != nil || item.Item == nil {
 		return nil, err
 	}
 
-	err = dynamodbattribute.UnmarshalMap(item.Item, &game)
+	err = attributevalue.UnmarshalMap(item.Item, &game)
 	if err != nil {
 		return nil, err
 	}
@@ -1040,7 +1104,7 @@ func GetGame(gameId string, gem int, dynamoClient *dynamodb.DynamoDB) (*model.Qu
 
 	if len(questRun.DataFrames) == 0 {
 		playerIndex, _ := getPlayerIndex(questRun)
-		dataFrames, err := GetDataFrames(questRun.Id, playerIndex, dynamoClient)
+		dataFrames, err := GetDataFrames(questRun.Id, playerIndex, dynamoClient, ctx)
 		if err != nil {
 			return nil, err
 		}
