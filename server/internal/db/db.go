@@ -691,7 +691,8 @@ func addAnniversaryCounter(questName, counterName string, value int64, db *dynam
 	updateItemInput := dynamodb.UpdateItemInput{
 		TableName:                 aws.String(Anniv2026Stats),
 		Key:                       map[string]types.AttributeValue{"Key": questNameAttr, "Counter": counterAttr},
-		UpdateExpression:          aws.String("ADD count :val"),
+		UpdateExpression:          aws.String("ADD #count :val"),
+		ExpressionAttributeNames:  map[string]string{"#count": "count"},
 		ExpressionAttributeValues: map[string]types.AttributeValue{":val": stringValue},
 	}
 	_, err = db.UpdateItem(ctx, &updateItemInput)
@@ -884,7 +885,8 @@ func incrementPlayerQuestCount(playerName string, episode int, questName string,
 	updateItemInput := dynamodb.UpdateItemInput{
 		TableName:                 aws.String(PlayerQuestCount),
 		Key:                       map[string]types.AttributeValue{"Player": playerNameAttr, "Quest": questNameAttr},
-		UpdateExpression:          aws.String("ADD count :val"),
+		UpdateExpression:          aws.String("ADD #count :val"),
+		ExpressionAttributeNames:  map[string]string{"#count": "count"},
 		ExpressionAttributeValues: map[string]types.AttributeValue{":val": oneValue},
 	}
 	_, err = dynamoClient.UpdateItem(ctx, &updateItemInput)
@@ -907,7 +909,8 @@ func incrementPlayerClassCount(playerName string, className string, dynamoClient
 	updateItemInput := dynamodb.UpdateItemInput{
 		TableName:                 aws.String(PlayerClassCount),
 		Key:                       map[string]types.AttributeValue{"Player": playerNameAttr, "Class": classNameAttr},
-		UpdateExpression:          aws.String("ADD count :val"),
+		UpdateExpression:          aws.String("ADD #count :val"),
+		ExpressionAttributeNames:  map[string]string{"#count": "count"},
 		ExpressionAttributeValues: map[string]types.AttributeValue{":val": oneValue},
 	}
 	_, err = dynamoClient.UpdateItem(ctx, &updateItemInput)
@@ -926,7 +929,8 @@ func incrementOverallQuestCount(episode int, questName string, dynamoClient *dyn
 	updateItemInput := dynamodb.UpdateItemInput{
 		TableName:                 aws.String(OverallQuestCount),
 		Key:                       map[string]types.AttributeValue{"Quest": questNameAttr},
-		UpdateExpression:          aws.String("ADD count :val"),
+		UpdateExpression:          aws.String("ADD #count :val"),
+		ExpressionAttributeNames:  map[string]string{"#count": "count"},
 		ExpressionAttributeValues: map[string]types.AttributeValue{":val": oneValue},
 	}
 	_, err = dynamoClient.UpdateItem(ctx, &updateItemInput)
@@ -983,7 +987,8 @@ func incrementAndGetGameId(dynamoClient *dynamodb.Client, ctx context.Context) (
 	updateItemInput := dynamodb.UpdateItemInput{
 		TableName:                 aws.String(GameCountTable),
 		Key:                       map[string]types.AttributeValue{"key": primaryKey},
-		UpdateExpression:          aws.String("ADD count :val"),
+		UpdateExpression:          aws.String("ADD #count :val"),
+		ExpressionAttributeNames:  map[string]string{"#count": "count"},
 		ExpressionAttributeValues: map[string]types.AttributeValue{":val": value},
 		ReturnValues:              types.ReturnValueUpdatedNew,
 	}
