@@ -1,9 +1,10 @@
 package main
 
 import (
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/dynamodb"
+	"context"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/phelix-/psostats/v2/server/internal/server"
 	"log"
 	"os"
@@ -14,19 +15,19 @@ func main() {
 
 	log.Printf("Starting Up PSOStats Server %v", version)
 
-	var awsSession *session.Session
+	var awsConfig aws.Config
+	var err error
 	if _, set := os.LookupEnv("AWS_ACCESS_KEY_ID"); set {
-		awsSession = session.Must(session.NewSessionWithOptions(session.Options{
-			SharedConfigState: session.SharedConfigEnable,
-		}))
+		awsConfig, err = config.LoadDefaultConfig(context.TODO())
 	} else {
-		awsSession = session.Must(session.NewSession(&aws.Config{
-			Region:   aws.String("us-west-2"),
-			Endpoint: aws.String("http://localhost:8000"),
-		}))
+		awsConfig, err = config.LoadDefaultConfig(context.TODO(),
+			config.WithRegion("us-west-2"),
+			config.WithBaseEndpoint("http://localhost:8000"))
 	}
-
-	dynamoClient := dynamodb.New(awsSession)
+	if err != nil {
+		log.Fatal(err)
+	}
+	dynamoClient := dynamodb.NewFromConfig(awsConfig)
 	s := server.New(dynamoClient)
 	s.Run()
 }

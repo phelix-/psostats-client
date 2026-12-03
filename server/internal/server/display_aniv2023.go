@@ -1,22 +1,24 @@
 package server
 
 import (
-	"github.com/gofiber/fiber/v2"
+	"log"
+
+	"github.com/gofiber/fiber/v3"
 	"github.com/phelix-/psostats/v2/pkg/model"
 	"github.com/phelix-/psostats/v2/pkg/psoclasses"
 	"github.com/phelix-/psostats/v2/server/internal/db"
-	"log"
 )
 
-func (s *Server) Anniv2023RecordsPage(c *fiber.Ctx) error {
-	overallCounters, questCounters := s.getCounters(2023, s.anniversaryNamesInOrder)
-	records, err := db.GetQuestRecords(db.Anniv2023RecordsTable, s.dynamoClient)
+func (s *Server) Anniv2023RecordsPage(c fiber.Ctx) error {
+	ctx := c.Context()
+	overallCounters, questCounters := s.getCounters(2023, s.anniversaryNamesInOrder, ctx)
+	records, err := db.GetQuestRecords(db.Anniv2023RecordsTable, s.dynamoClient, ctx)
 	if err != nil {
 		log.Printf("get recent games %v", err)
 		c.Status(500)
 		return err
 	}
-	recordHistory, err := db.GetQuestRecords(db.Anniv2023RecordHistory, s.dynamoClient)
+	recordHistory, err := db.GetQuestRecords(db.Anniv2023RecordHistory, s.dynamoClient, ctx)
 	sortedRecordHistory := s.sortRecordHistory(recordHistory, s.anniversaryNamesInOrder)
 	sortedRecs := sortAnnivGames(records)
 	recordModel := struct {
@@ -46,7 +48,7 @@ func (s *Server) Anniv2023RecordsPage(c *fiber.Ctx) error {
 			"Tower",
 			"Crater",
 			"Desert"},
-		TopLaps:        s.getTopLaps("a2023", s.anniversaryNamesInOrder),
+		TopLaps:        s.getTopLaps("a2023", s.anniversaryNamesInOrder, ctx),
 		OverallCounter: overallCounters,
 		QuestCounters:  questCounters,
 		Records:        sortedRecs,
@@ -71,16 +73,17 @@ func (s *Server) Anniv2023RecordsPage(c *fiber.Ctx) error {
 	return err
 }
 
-func (s *Server) Anniv2025RecordsPage(c *fiber.Ctx) error {
+func (s *Server) Anniv2025RecordsPage(c fiber.Ctx) error {
 	const year = 2025
-	overallCounters, questCounters := s.getCounters(year, s.anniversaryNamesInOrder)
-	records, err := db.GetQuestRecords(db.Anniv2025RecordsTable, s.dynamoClient)
+	ctx := c.Context()
+	overallCounters, questCounters := s.getCounters(year, s.anniversaryNamesInOrder, ctx)
+	records, err := db.GetQuestRecords(db.Anniv2025RecordsTable, s.dynamoClient, ctx)
 	if err != nil {
 		log.Printf("get recent games %v", err)
 		c.Status(500)
 		return err
 	}
-	recordHistory, err := db.GetQuestRecords(db.Anniv2025RecordHistory, s.dynamoClient)
+	recordHistory, err := db.GetQuestRecords(db.Anniv2025RecordHistory, s.dynamoClient, ctx)
 	sortedRecordHistory := s.sortRecordHistory(recordHistory, s.anniversaryNamesInOrder)
 	sortedRecs := sortAnnivGames(records)
 	recordModel := struct {
@@ -110,7 +113,7 @@ func (s *Server) Anniv2025RecordsPage(c *fiber.Ctx) error {
 			"Tower",
 			"Crater",
 			"Desert"},
-		TopLaps:        s.getTopLaps("a2025", s.anniversaryNamesInOrder),
+		TopLaps:        s.getTopLaps("a2025", s.anniversaryNamesInOrder, ctx),
 		OverallCounter: overallCounters,
 		QuestCounters:  questCounters,
 		Records:        sortedRecs,
@@ -135,16 +138,16 @@ func (s *Server) Anniv2025RecordsPage(c *fiber.Ctx) error {
 	return err
 }
 
-func (s *Server) Anniv2026RecordsPage(c *fiber.Ctx) error {
+func (s *Server) Anniv2026RecordsPage(c fiber.Ctx) error {
 	const year = 2026
-	overallCounters, questCounters := s.getCounters(year, s.anniversaryNamesInOrder2026)
-	records, err := db.GetQuestRecords(db.Anniv2026RecordsTable, s.dynamoClient)
+	overallCounters, questCounters := s.getCounters(year, s.anniversaryNamesInOrder2026, c.Context())
+	records, err := db.GetQuestRecords(db.Anniv2026RecordsTable, s.dynamoClient, c.Context())
 	if err != nil {
 		log.Printf("get recent games %v", err)
 		c.Status(500)
 		return err
 	}
-	recordHistory, err := db.GetQuestRecords(db.Anniv2026RecordHistory, s.dynamoClient)
+	recordHistory, err := db.GetQuestRecords(db.Anniv2026RecordHistory, s.dynamoClient, c.Context())
 	sortedRecordHistory := s.sortRecordHistory(recordHistory, s.anniversaryNamesInOrder2026)
 	sortedRecs := sortAnnivGames(records)
 	recordModel := struct {
@@ -176,7 +179,7 @@ func (s *Server) Anniv2026RecordsPage(c *fiber.Ctx) error {
 			"Desert",
 			"AA1",
 			"AA2"},
-		TopLaps:        s.getTopLaps("a2026", s.anniversaryNamesInOrder2026),
+		TopLaps:        s.getTopLaps("a2026", s.anniversaryNamesInOrder2026, c.Context()),
 		OverallCounter: overallCounters,
 		QuestCounters:  questCounters,
 		Records:        sortedRecs,

@@ -2,13 +2,14 @@ package server
 
 import (
 	"encoding/json"
-	"github.com/gofiber/fiber/v2"
+
+	"github.com/gofiber/fiber/v3"
 	"github.com/phelix-/psostats/v2/pkg/psoclasses"
 	"github.com/phelix-/psostats/v2/server/internal/enemies"
 	"github.com/phelix-/psostats/v2/server/internal/weapons"
 )
 
-func (s *Server) ComboCalcOpmPage(c *fiber.Ctx) error {
+func (s *Server) ComboCalcOpmPage(c fiber.Ctx) error {
 	return s.comboCalcPage(
 		true,
 		psoclasses.GetAll(),
@@ -19,7 +20,7 @@ func (s *Server) ComboCalcOpmPage(c *fiber.Ctx) error {
 	)
 }
 
-func (s *Server) ComboCalcMultiPage(c *fiber.Ctx) error {
+func (s *Server) ComboCalcMultiPage(c fiber.Ctx) error {
 	return s.comboCalcPage(
 		false,
 		psoclasses.GetAll(),
@@ -30,7 +31,7 @@ func (s *Server) ComboCalcMultiPage(c *fiber.Ctx) error {
 	)
 }
 
-func (s *Server) ComboCalcUltima(c *fiber.Ctx) error {
+func (s *Server) ComboCalcUltima(c fiber.Ctx) error {
 	return s.comboCalcPage(
 		false,
 		psoclasses.GetAllUltima(),
@@ -47,7 +48,7 @@ func (s *Server) comboCalcPage(
 	allEnemies []enemies.Enemy,
 	allWeapons []weapons.Weapon,
 	allFrames []weapons.Frame,
-	c *fiber.Ctx,
+	c fiber.Ctx,
 ) error {
 	sortedEnemies := make(map[string][]string)
 	for _, enemy := range allEnemies {

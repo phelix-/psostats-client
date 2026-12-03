@@ -1,34 +1,36 @@
 package server
 
 import (
-	"github.com/gofiber/fiber/v2"
-	"github.com/phelix-/psostats/v2/pkg/model"
-	"github.com/phelix-/psostats/v2/pkg/psoclasses"
-	"github.com/phelix-/psostats/v2/server/internal/db"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/phelix-/psostats/v2/pkg/model"
+	"github.com/phelix-/psostats/v2/pkg/psoclasses"
+	"github.com/phelix-/psostats/v2/server/internal/db"
 )
 
-func (s *Server) PlayerV2Page(c *fiber.Ctx) error {
+func (s *Server) PlayerV2Page(c fiber.Ctx) error {
+	ctx := c.Context()
 	player := c.Params("player")
 	player, err := url.PathUnescape(player)
 	if err != nil {
 		c.Status(500)
 		return err
 	}
-	recentGames, err := db.GetPlayerRecentGames(player, s.dynamoClient, 15)
+	recentGames, err := db.GetPlayerRecentGames(player, s.dynamoClient, ctx, 15)
 	if err != nil {
 		return err
 	}
-	games, err := db.GetQuestRecords(db.QuestRecordsTable, s.dynamoClient)
+	games, err := db.GetQuestRecords(db.QuestRecordsTable, s.dynamoClient, ctx)
 	if err != nil {
 		return err
 	}
 	sortedRecords := sortGames(games)
-	playerPbs, err := db.GetPlayerPbs(player, s.dynamoClient)
+	playerPbs, err := db.GetPlayerPbs(player, s.dynamoClient, ctx)
 	if err != nil {
 		return err
 	}
@@ -83,7 +85,7 @@ func (s *Server) PlayerV2Page(c *fiber.Ctx) error {
 	if validTotalDuration {
 		maeTotal = formatDuration(totalDuration)
 	}
-	classUsage, err := db.GetPlayerClassCounts(player, s.dynamoClient)
+	classUsage, err := db.GetPlayerClassCounts(player, s.dynamoClient, ctx)
 	if err != nil {
 		return err
 	}
@@ -92,7 +94,7 @@ func (s *Server) PlayerV2Page(c *fiber.Ctx) error {
 			classUsage[class.Name] = 0
 		}
 	}
-	questsPlayed, err := db.GetPlayerQuestCounts(player, s.dynamoClient)
+	questsPlayed, err := db.GetPlayerQuestCounts(player, s.dynamoClient, ctx)
 	if err != nil {
 		return err
 	}

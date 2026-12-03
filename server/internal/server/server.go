@@ -1,12 +1,9 @@
 package server
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"github.com/phelix-/psostats/v2/pkg/common"
-	"github.com/phelix-/psostats/v2/server/internal/db"
-	"github.com/phelix-/psostats/v2/server/internal/userdb"
-	"github.com/phelix-/psostats/v2/server/internal/weapons"
 	"log"
 	"net/http"
 	"net/url"
@@ -18,14 +15,20 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/aws/aws-sdk-go/service/dynamodb"
-	"github.com/gofiber/fiber/v2"
+	"github.com/phelix-/psostats/v2/pkg/common"
+	"github.com/phelix-/psostats/v2/server/internal/db"
+	"github.com/phelix-/psostats/v2/server/internal/userdb"
+	"github.com/phelix-/psostats/v2/server/internal/weapons"
+
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/static"
 	"github.com/phelix-/psostats/v2/pkg/model"
 )
 
 type Server struct {
 	app                     *fiber.App
-	dynamoClient            *dynamodb.DynamoDB
+	dynamoClient            *dynamodb.Client
 	userDb                  userdb.UserDb
 	recentGames             []model.QuestRun
 	recentGamesCount        int
@@ -51,7 +54,7 @@ type Server struct {
 	anniversaryNamesInOrder2026 []string
 }
 
-func New(dynamo *dynamodb.DynamoDB) *Server {
+func New(dynamo *dynamodb.Client) *Server {
 	f := fiber.New(fiber.Config{
 		// modify config
 	})
@@ -114,8 +117,8 @@ func New(dynamo *dynamodb.DynamoDB) *Server {
 }
 
 func (s *Server) Run() {
-	s.app.Static("/favicon.ico", "./static/favicon.ico", fiber.Static{})
-	s.app.Static("/static/", "./static/", fiber.Static{})
+	s.app.Get("/favicon.ico", static.New("./static/favicon.ico"))
+	s.app.Get("/static/*", static.New("./static/"))
 	s.app.Get("/js/game.js", s.GetGameJs)
 	s.app.Get("/js/monster_geometry.js", s.GetGeometryJs)
 	s.app.Get("/js/three.module.js", s.ThreeJs)
@@ -167,7 +170,16 @@ func (s *Server) Run() {
 	if certLocation, found := os.LookupEnv("CERT"); found {
 		keyLocation := os.Getenv("KEY")
 		go http.ListenAndServe(":80", http.HandlerFunc(redirectToTls))
-		if err := s.app.ListenTLS(":443", certLocation, keyLocation); err != nil {
+		cert, err := tls.LoadX509KeyPair(certLocation, keyLocation)
+		if err != nil {
+			log.Fatal(err)
+		}
+		config := &tls.Config{Certificates: []tls.Certificate{cert}}
+		listener, err := tls.Listen("tcp", ":443", config)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := s.app.Listener(listener); err != nil {
 			log.Fatal(err)
 		}
 	} else {
@@ -189,8 +201,8 @@ func redirectToTls(w http.ResponseWriter, req *http.Request) {
 	http.Redirect(w, req, "https://"+req.Host+req.URL.String(), http.StatusMovedPermanently)
 }
 
-func (s *Server) Index(c *fiber.Ctx) error {
-	games, err := db.GetRecentGames(s.dynamoClient)
+func (s *Server) Index(c fiber.Ctx) error {
+	games, err := db.GetRecentGames(s.dynamoClient, c.Context())
 	if err != nil {
 		log.Printf("get recent games %v", err)
 		c.Status(500)
@@ -210,7 +222,7 @@ func (s *Server) Index(c *fiber.Ctx) error {
 	return err
 }
 
-func (s *Server) InfoPage(c *fiber.Ctx) error {
+func (s *Server) InfoPage(c fiber.Ctx) error {
 	infoModel := struct{}{}
 	err := s.infoTemplate.ExecuteTemplate(c.Response().BodyWriter(), "info", infoModel)
 	c.Response().Header.Set("Content-Type", "text/html; charset=UTF-8")
@@ -241,24 +253,24 @@ func sortGames(games []model.Game) map[int]map[string]map[string]model.Formatted
 	return recordModel
 }
 
-func (s *Server) DownloadPage(c *fiber.Ctx) error {
+func (s *Server) DownloadPage(c fiber.Ctx) error {
 	downloadModel := struct{}{}
 	err := s.downloadTemplate.ExecuteTemplate(c.Response().BodyWriter(), "download", downloadModel)
 	c.Response().Header.Set("Content-Type", "text/html; charset=UTF-8")
 	return err
 }
 
-func (s *Server) GamePage(c *fiber.Ctx) error {
+func (s *Server) GamePage(c fiber.Ctx) error {
 	gameId := c.Params("gameId")
 	gem, err := strconv.Atoi(c.Params("gem"))
 	if err != nil {
 		gem = -1
 	}
-	fullGame, err := db.GetFullGame(gameId, s.dynamoClient)
+	fullGame, err := db.GetFullGame(gameId, s.dynamoClient, c.Context())
 	if err != nil {
 		return err
 	}
-	game, err := db.GetGame(gameId, gem, s.dynamoClient)
+	game, err := db.GetGame(gameId, gem, s.dynamoClient, c.Context())
 	if err != nil {
 		return err
 	}
@@ -580,8 +592,8 @@ func convertToXY(values []int16) map[int]int16 {
 	return converted
 }
 
-func (s *Server) RecordsV2Page(c *fiber.Ctx) error {
-	games, err := db.GetQuestRecords(db.QuestRecordsTable, s.dynamoClient)
+func (s *Server) RecordsV2Page(c fiber.Ctx) error {
+	games, err := db.GetQuestRecords(db.QuestRecordsTable, s.dynamoClient, c.Context())
 	if err != nil {
 		return err
 	}
@@ -592,7 +604,7 @@ func (s *Server) RecordsV2Page(c *fiber.Ctx) error {
 	return err
 }
 
-func (s *Server) Anniv2021RecordsPage(c *fiber.Ctx) error {
+func (s *Server) Anniv2021RecordsPage(c fiber.Ctx) error {
 	recordModel := struct{}{}
 
 	err := s.anniversaryTemplate.ExecuteTemplate(c.Response().BodyWriter(), "index", recordModel)
@@ -669,14 +681,14 @@ func getFormattedGame(game model.Game) model.FormattedGame {
 	}
 }
 
-func (s *Server) GetGame(c *fiber.Ctx) error {
+func (s *Server) GetGame(c fiber.Ctx) error {
 	gameId := c.Params("gameId")
 	gem := c.Params("gem")
 	gemInt, err := strconv.Atoi(gem)
 	if err != nil {
 		gemInt = -1
 	}
-	game, _ := db.GetGame(gameId, gemInt, s.dynamoClient)
+	game, _ := db.GetGame(gameId, gemInt, s.dynamoClient, c.Context())
 
 	if game == nil {
 		c.Status(404)
@@ -691,7 +703,7 @@ func (s *Server) GetGame(c *fiber.Ctx) error {
 	}
 }
 
-func (s *Server) GetRecord(c *fiber.Ctx) error {
+func (s *Server) GetRecord(c fiber.Ctx) error {
 	questName := c.Params("quest")
 	questName, err := url.PathUnescape(questName)
 	if err != nil {
@@ -704,7 +716,7 @@ func (s *Server) GetRecord(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	questRecord, err := db.GetQuestRecord(questName, numPlayers, pbCategory, s.dynamoClient)
+	questRecord, err := db.GetQuestRecord(questName, numPlayers, pbCategory, s.dynamoClient, c.Context())
 	if questRecord == nil {
 		c.Status(404)
 		return nil
@@ -717,7 +729,7 @@ func (s *Server) GetRecord(c *fiber.Ctx) error {
 	}
 }
 
-func (s *Server) GetRecordSplits(c *fiber.Ctx) error {
+func (s *Server) GetRecordSplits(c fiber.Ctx) error {
 	questName := c.Params("quest")
 	questName, err := url.PathUnescape(questName)
 	if err != nil {
@@ -730,7 +742,7 @@ func (s *Server) GetRecordSplits(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	questRecord, err := db.GetQuestRecord(questName, numPlayers, pbCategory, s.dynamoClient)
+	questRecord, err := db.GetQuestRecord(questName, numPlayers, pbCategory, s.dynamoClient, c.Context())
 	if err != nil {
 		return err
 	}
@@ -739,7 +751,7 @@ func (s *Server) GetRecordSplits(c *fiber.Ctx) error {
 		c.Status(404)
 		return nil
 	} else {
-		game, err := db.GetGame(questRecord.Id, -1, s.dynamoClient)
+		game, err := db.GetGame(questRecord.Id, -1, s.dynamoClient, c.Context())
 		if err != nil {
 			return err
 		}
@@ -756,8 +768,8 @@ func (s *Server) GetRecordSplits(c *fiber.Ctx) error {
 	}
 }
 
-func (s *Server) GetPbSplits(c *fiber.Ctx) error {
-	authorized, user := s.verifyAuth(&c.Request().Header)
+func (s *Server) GetPbSplits(c fiber.Ctx) error {
+	authorized, user := s.verifyAuth(&c.Request().Header, c.Context())
 	if !authorized {
 		c.Status(401)
 		return nil
@@ -774,7 +786,7 @@ func (s *Server) GetPbSplits(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	questRecord, err := db.GetPlayerPB(questName, user.Id, numPlayers, pbCategory, s.dynamoClient)
+	questRecord, err := db.GetPlayerPB(questName, user.Id, numPlayers, pbCategory, s.dynamoClient, c.Context())
 	if err != nil {
 		return err
 	}
@@ -783,7 +795,7 @@ func (s *Server) GetPbSplits(c *fiber.Ctx) error {
 		c.Status(404)
 		return nil
 	} else {
-		game, err := db.GetGame(questRecord.Id, -1, s.dynamoClient)
+		game, err := db.GetGame(questRecord.Id, -1, s.dynamoClient, c.Context())
 		if err != nil {
 			return err
 		}
@@ -797,8 +809,8 @@ func (s *Server) GetPbSplits(c *fiber.Ctx) error {
 	}
 }
 
-func (s *Server) RegisterUser(c *fiber.Ctx) error {
-	authorized, user := s.verifyAuth(&c.Request().Header)
+func (s *Server) RegisterUser(c fiber.Ctx) error {
+	authorized, user := s.verifyAuth(&c.Request().Header, c.Context())
 	if !authorized {
 		c.Status(401)
 		return nil
@@ -808,14 +820,14 @@ func (s *Server) RegisterUser(c *fiber.Ctx) error {
 		return nil
 	}
 	var newUser userdb.User
-	if err := c.BodyParser(&newUser); err != nil {
+	if err := c.Bind().JSON(&newUser); err != nil {
 		c.Status(400)
 		return nil
 	}
 	newUser.Admin = false
 	newUser.Password = HashPassword(newUser.Password)
 
-	userForId, err := s.userDb.GetUserByDiscordId(newUser.DiscordId)
+	userForId, err := s.userDb.GetUserByDiscordId(c.Context(), newUser.DiscordId)
 	if err != nil {
 		return err
 	}
@@ -825,7 +837,7 @@ func (s *Server) RegisterUser(c *fiber.Ctx) error {
 		c.Response().Header.Set("Content-Type", "plain/text")
 		return nil
 	}
-	existingUser, err := s.userDb.GetUser(newUser.Id)
+	existingUser, err := s.userDb.GetUser(c.Context(), newUser.Id)
 	if err != nil {
 		return err
 	}
@@ -836,7 +848,7 @@ func (s *Server) RegisterUser(c *fiber.Ctx) error {
 		return nil
 	}
 
-	err = s.userDb.CreateUser(newUser)
+	err = s.userDb.CreateUser(c.Context(), newUser)
 	if err != nil {
 		return err
 	}
@@ -845,11 +857,11 @@ func (s *Server) RegisterUser(c *fiber.Ctx) error {
 	return nil
 }
 
-func (s *Server) GetWeapons(c *fiber.Ctx) error {
+func (s *Server) GetWeapons(c fiber.Ctx) error {
 	return respondWithJson(weapons.GetWeapons(), c)
 }
 
-func respondWithJson(data any, c *fiber.Ctx) error {
+func respondWithJson(data any, c fiber.Ctx) error {
 	jsonBytes, err := db.Compress(data)
 	if err != nil {
 		return err
@@ -860,10 +872,10 @@ func respondWithJson(data any, c *fiber.Ctx) error {
 	return nil
 }
 
-func (s *Server) PostMotd(c *fiber.Ctx) error {
-	authorized, user := s.verifyAuth(&c.Request().Header)
+func (s *Server) PostMotd(c fiber.Ctx) error {
+	authorized, user := s.verifyAuth(&c.Request().Header, c.Context())
 	var clientInfo model.ClientInfo
-	if err := c.BodyParser(&clientInfo); err != nil {
+	if err := c.Bind().JSON(&clientInfo); err != nil {
 		log.Printf("body parser")
 		c.Status(400)
 		return err

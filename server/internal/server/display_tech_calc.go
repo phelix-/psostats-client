@@ -1,10 +1,10 @@
 package server
 
 import (
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 )
 
-func (s *Server) TechCalcPage(c *fiber.Ctx) error {
+func (s *Server) TechCalcPage(c fiber.Ctx) error {
 	model := TechCalcModel{}
 
 	techCalcTemplate := ensureParsed("./server/internal/templates/techCalc.gohtml")

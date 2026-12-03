@@ -1,9 +1,11 @@
 package userdb
 
 import (
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/dynamodb"
-	"github.com/aws/aws-sdk-go/service/dynamodb/dynamodbattribute"
+	"context"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 const (
@@ -20,57 +22,56 @@ type User struct {
 }
 
 type UserDb interface {
-	GetUser(userName string) (*User, error)
-	GetUserByDiscordId(discordId string) (*User, error)
-	CreateUser(user User) error
+	GetUser(ctx context.Context, userName string) (*User, error)
+	GetUserByDiscordId(ctx context.Context, discordId string) (*User, error)
+	CreateUser(ctx context.Context, user User) error
 }
 
 type DynamoUserDb struct {
-	dynamoClient *dynamodb.DynamoDB
+	dynamoClient *dynamodb.Client
 }
 
-func DynamoInstance(dynamoClient *dynamodb.DynamoDB) DynamoUserDb {
+func DynamoInstance(dynamoClient *dynamodb.Client) DynamoUserDb {
 	return DynamoUserDb{dynamoClient: dynamoClient}
 }
 
-func (d DynamoUserDb) GetUser(userName string) (*User, error) {
+func (d DynamoUserDb) GetUser(ctx context.Context, userName string) (*User, error) {
 	user := User{}
-	primaryKey := dynamodb.AttributeValue{
-		S: aws.String(userName),
+	primaryKey, err := attributevalue.Marshal(userName)
+	if err != nil {
+		return nil, err
 	}
 	getItem := dynamodb.GetItemInput{
 		TableName: aws.String(PlayersTable),
-		Key:       map[string]*dynamodb.AttributeValue{"Id": &primaryKey},
+		Key:       map[string]types.AttributeValue{"Id": primaryKey},
 	}
-	item, err := d.dynamoClient.GetItem(&getItem)
-	if err != nil || item.Item == nil {
+	response, err := d.dynamoClient.GetItem(ctx, &getItem)
+	if err != nil || response.Item == nil {
 		return nil, err
 	}
 
-	err = dynamodbattribute.UnmarshalMap(item.Item, &user)
+	err = attributevalue.UnmarshalMap(response.Item, &user)
 	return &user, err
 }
 
-func (d DynamoUserDb) GetUserByDiscordId(discordId string) (*User, error) {
+func (d DynamoUserDb) GetUserByDiscordId(ctx context.Context, discordId string) (*User, error) {
 	user := User{}
-	primaryKey := dynamodb.AttributeValue{
-		S: aws.String(discordId),
-	}
+	primaryKey := types.AttributeValueMemberS{Value: discordId}
 	getItem := dynamodb.GetItemInput{
 		TableName: aws.String(PlayersByDiscordTable),
-		Key:       map[string]*dynamodb.AttributeValue{"DiscordId": &primaryKey},
+		Key:       map[string]types.AttributeValue{"DiscordId": &primaryKey},
 	}
-	item, err := d.dynamoClient.GetItem(&getItem)
+	item, err := d.dynamoClient.GetItem(ctx, &getItem)
 	if err != nil || item.Item == nil {
 		return nil, err
 	}
 
-	err = dynamodbattribute.UnmarshalMap(item.Item, &user)
+	err = attributevalue.UnmarshalMap(item.Item, &user)
 	return &user, err
 }
 
-func (d DynamoUserDb) CreateUser(user User) error {
-	marshalled, err := dynamodbattribute.MarshalMap(user)
+func (d DynamoUserDb) CreateUser(ctx context.Context, user User) error {
+	marshalled, err := attributevalue.MarshalMap(user)
 	if err != nil {
 		return err
 	}
@@ -78,7 +79,7 @@ func (d DynamoUserDb) CreateUser(user User) error {
 		Item:      marshalled,
 		TableName: aws.String(PlayersTable),
 	}
-	_, err = d.dynamoClient.PutItem(userInput)
+	_, err = d.dynamoClient.PutItem(ctx, userInput)
 	if err != nil {
 		return err
 	}
@@ -86,7 +87,7 @@ func (d DynamoUserDb) CreateUser(user User) error {
 		Item:      marshalled,
 		TableName: aws.String(PlayersByDiscordTable),
 	}
-	_, err = d.dynamoClient.PutItem(userByDiscord)
+	_, err = d.dynamoClient.PutItem(ctx, userByDiscord)
 	if err != nil {
 		return err
 	}

@@ -1,46 +1,56 @@
 package db_test
 
 import (
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/dynamodb"
-	"github.com/phelix-/psostats/v2/pkg/model"
-	"github.com/phelix-/psostats/v2/server/internal/db"
+	"context"
 	"log"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	dynamodbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/phelix-/psostats/v2/pkg/model"
+	"github.com/phelix-/psostats/v2/server/internal/db"
 )
 
 func TestGetPlayerRecentGames(t *testing.T) {
+	ctx := context.Background()
 
-	sess, err := session.NewSession(&aws.Config{
-		Region:   aws.String("us-west-2"),
-		Endpoint: aws.String("http://localhost:8000"),
-	})
+	cfg, err := config.LoadDefaultConfig(ctx,
+		config.WithRegion("us-west-2"),
+		config.WithBaseEndpoint("http://localhost:8000"),
+	)
 	if err != nil {
-		log.Println(err)
-		return
-	}
-	dynamoClient := dynamodb.New(sess)
-	if err = CreateAllTables(dynamoClient); err != nil {
-		t.Error(err)
+		t.Fatalf("failed to load SDK configuration: %v", err)
 	}
 
-	games, err := db.GetRecentGames(dynamoClient)
+	dynamoClient := dynamodb.NewFromConfig(cfg)
+
+	if err = CreateAllTables(ctx, dynamoClient); err != nil {
+		t.Fatalf("failed to create DynamoDB tables: %v", err)
+	}
+
+	games, err := db.GetRecentGames(dynamoClient, ctx)
+	if err != nil {
+		t.Fatalf("failed to get recent games: %v", err)
+	}
 	for _, game := range games {
 		log.Printf("%v - %v", game.Id, game.Quest)
 	}
+
 	questRun := createMockGame()
-	id, err := db.WriteGameById(questRun, dynamoClient)
+	id, err := db.WriteGameById(questRun, ctx, dynamoClient)
 	if err != nil {
-		t.Error(err)
+		t.Fatalf("failed to write game: %v", err)
 	}
-	returned, err := db.GetGame(id, dynamoClient)
+
+	returned, err := db.GetGame(id, 0, dynamoClient, ctx)
 	if err != nil {
-		t.Error(err)
+		t.Fatalf("failed to get game: %v", err)
 	}
 	if returned.QuestName != questRun.QuestName {
-		t.Fatalf("Quest names didn't match")
+		t.Fatalf("Quest names didn't match: got %q, want %q", returned.QuestName, questRun.QuestName)
 	}
 }
 
@@ -66,7 +76,6 @@ func createMockGame() *model.QuestRun {
 		DeathCount:          2,
 		HP:                  nil,
 		TP:                  nil,
-		Meseta:              nil,
 		MesetaCharged:       nil,
 		Room:                nil,
 		IllegalShifta:       false,
@@ -89,106 +98,85 @@ func createMockGame() *model.QuestRun {
 	return &questRun
 }
 
-func CreateAllTables(dynamoClient *dynamodb.DynamoDB) error {
-	result, err := dynamoClient.ListTables(&dynamodb.ListTablesInput{})
+func CreateAllTables(ctx context.Context, dynamoClient *dynamodb.Client) error {
+	result, err := dynamoClient.ListTables(ctx, &dynamodb.ListTablesInput{})
 	if err != nil {
 		return err
 	}
 	tables := make(map[string]bool)
 	for _, tableName := range result.TableNames {
-		tables[*tableName] = true
+		tables[tableName] = true
 	}
 	if _, exists := tables["games_by_id"]; !exists {
-		if err = CreateGamesById(dynamoClient); err != nil {
+		if err = CreateGamesById(ctx, dynamoClient); err != nil {
 			return err
 		}
 	}
 	if _, exists := tables["games_counter"]; !exists {
-		if err = CreateGamesCounter(dynamoClient); err != nil {
+		if err = CreateGamesCounter(ctx, dynamoClient); err != nil {
 			return err
 		}
 	}
 	if _, exists := tables[db.RecentGamesByMonth]; !exists {
-		if err = CreateRecentGamesByMonth(dynamoClient); err != nil {
+		if err = CreateRecentGamesByMonth(ctx, dynamoClient); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func CreateGamesById(dynamoClient *dynamodb.DynamoDB) error {
-	attributeDefinition := dynamodb.AttributeDefinition{
-		AttributeName: aws.String("Id"),
-		AttributeType: aws.String(dynamodb.ScalarAttributeTypeS),
+func CreateGamesById(ctx context.Context, dynamoClient *dynamodb.Client) error {
+	createTableInput := &dynamodb.CreateTableInput{
+		AttributeDefinitions: []dynamodbtypes.AttributeDefinition{
+			{AttributeName: aws.String("Id"), AttributeType: dynamodbtypes.ScalarAttributeTypeS},
+		},
+		KeySchema: []dynamodbtypes.KeySchemaElement{
+			{AttributeName: aws.String("Id"), KeyType: dynamodbtypes.KeyTypeHash},
+		},
+		TableName: aws.String("games_by_id"),
+		ProvisionedThroughput: &dynamodbtypes.ProvisionedThroughput{
+			ReadCapacityUnits:  aws.Int64(1),
+			WriteCapacityUnits: aws.Int64(1),
+		},
 	}
-	keySchemaElement := dynamodb.KeySchemaElement{
-		AttributeName: aws.String("Id"),
-		KeyType:       aws.String(dynamodb.KeyTypeHash),
-	}
-	provisionedThroughput := dynamodb.ProvisionedThroughput{
-		ReadCapacityUnits:  aws.Int64(1),
-		WriteCapacityUnits: aws.Int64(1),
-	}
-	createTableInput := dynamodb.CreateTableInput{
-		AttributeDefinitions:  []*dynamodb.AttributeDefinition{&attributeDefinition},
-		KeySchema:             []*dynamodb.KeySchemaElement{&keySchemaElement},
-		TableName:             aws.String("games_by_id"),
-		ProvisionedThroughput: &provisionedThroughput,
-	}
-	_, err := dynamoClient.CreateTable(&createTableInput)
+	_, err := dynamoClient.CreateTable(ctx, createTableInput)
 	return err
 }
 
-func CreateGamesCounter(dynamoClient *dynamodb.DynamoDB) error {
-	provisionedThroughput := dynamodb.ProvisionedThroughput{
-		ReadCapacityUnits:  aws.Int64(1),
-		WriteCapacityUnits: aws.Int64(1),
+func CreateGamesCounter(ctx context.Context, dynamoClient *dynamodb.Client) error {
+	createTableInput := &dynamodb.CreateTableInput{
+		AttributeDefinitions: []dynamodbtypes.AttributeDefinition{
+			{AttributeName: aws.String("key"), AttributeType: dynamodbtypes.ScalarAttributeTypeS},
+		},
+		KeySchema: []dynamodbtypes.KeySchemaElement{
+			{AttributeName: aws.String("key"), KeyType: dynamodbtypes.KeyTypeHash},
+		},
+		TableName: aws.String("games_counter"),
+		ProvisionedThroughput: &dynamodbtypes.ProvisionedThroughput{
+			ReadCapacityUnits:  aws.Int64(1),
+			WriteCapacityUnits: aws.Int64(1),
+		},
 	}
-	attributeDefinition := dynamodb.AttributeDefinition{
-		AttributeName: aws.String("key"),
-		AttributeType: aws.String(dynamodb.ScalarAttributeTypeS),
-	}
-	keySchemaElement := dynamodb.KeySchemaElement{
-		AttributeName: aws.String("key"),
-		KeyType:       aws.String(dynamodb.KeyTypeHash),
-	}
-	createTableInput := dynamodb.CreateTableInput{
-		AttributeDefinitions:  []*dynamodb.AttributeDefinition{&attributeDefinition},
-		KeySchema:             []*dynamodb.KeySchemaElement{&keySchemaElement},
-		TableName:             aws.String("games_counter"),
-		ProvisionedThroughput: &provisionedThroughput,
-	}
-	_, err := dynamoClient.CreateTable(&createTableInput)
+	_, err := dynamoClient.CreateTable(ctx, createTableInput)
 	return err
 }
 
-func CreateRecentGamesByMonth(dynamoClient *dynamodb.DynamoDB) error {
-	provisionedThroughput := dynamodb.ProvisionedThroughput{
-		ReadCapacityUnits:  aws.Int64(1),
-		WriteCapacityUnits: aws.Int64(1),
+func CreateRecentGamesByMonth(ctx context.Context, dynamoClient *dynamodb.Client) error {
+	createTableInput := &dynamodb.CreateTableInput{
+		AttributeDefinitions: []dynamodbtypes.AttributeDefinition{
+			{AttributeName: aws.String("Month"), AttributeType: dynamodbtypes.ScalarAttributeTypeS},
+			{AttributeName: aws.String("Id"), AttributeType: dynamodbtypes.ScalarAttributeTypeS},
+		},
+		KeySchema: []dynamodbtypes.KeySchemaElement{
+			{AttributeName: aws.String("Month"), KeyType: dynamodbtypes.KeyTypeHash},
+			{AttributeName: aws.String("Id"), KeyType: dynamodbtypes.KeyTypeRange},
+		},
+		TableName: aws.String(db.RecentGamesByMonth),
+		ProvisionedThroughput: &dynamodbtypes.ProvisionedThroughput{
+			ReadCapacityUnits:  aws.Int64(1),
+			WriteCapacityUnits: aws.Int64(1),
+		},
 	}
-	pk := dynamodb.AttributeDefinition{
-		AttributeName: aws.String("Month"),
-		AttributeType: aws.String(dynamodb.ScalarAttributeTypeS),
-	}
-	pkSchema := dynamodb.KeySchemaElement{
-		AttributeName: aws.String("Month"),
-		KeyType:       aws.String(dynamodb.KeyTypeHash),
-	}
-	sortKey := dynamodb.AttributeDefinition{
-		AttributeName: aws.String("Id"),
-		AttributeType: aws.String(dynamodb.ScalarAttributeTypeS),
-	}
-	sortKeySchema := dynamodb.KeySchemaElement{
-		AttributeName: aws.String("Id"),
-		KeyType:       aws.String(dynamodb.KeyTypeRange),
-	}
-	createTableInput := dynamodb.CreateTableInput{
-		AttributeDefinitions:  []*dynamodb.AttributeDefinition{&pk, &sortKey},
-		KeySchema:             []*dynamodb.KeySchemaElement{&pkSchema, &sortKeySchema},
-		TableName:             aws.String(db.RecentGamesByMonth),
-		ProvisionedThroughput: &provisionedThroughput,
-	}
-	_, err := dynamoClient.CreateTable(&createTableInput)
+	_, err := dynamoClient.CreateTable(ctx, createTableInput)
 	return err
 }
